@@ -1,4 +1,24 @@
 import { downloadHomeReportPdf } from "./pdf_report.js";
+import { clientBuildReport, clientSearchAddresses } from "./client_engine.js";
+
+let modePromise = null;
+function detectClientMode() {
+  if (!modePromise) {
+    modePromise = (async () => {
+      if (location.hostname.endsWith("github.io") || location.protocol === "file:") return true;
+      try {
+        const ctrl = new AbortController();
+        const tid = setTimeout(() => ctrl.abort(), 1200);
+        const r = await fetch("/api/health", { signal: ctrl.signal });
+        clearTimeout(tid);
+        return !r.ok;
+      } catch {
+        return true;
+      }
+    })();
+  }
+  return modePromise;
+}
 
 const state = {
   currentReport: null,
@@ -149,6 +169,12 @@ async function runSearch(q) {
   if (state.searchAbort) state.searchAbort.abort();
   state.searchAbort = new AbortController();
   try {
+    const useClient = await detectClientMode();
+    if (useClient) {
+      const results = await clientSearchAddresses(s);
+      renderDropdown(results);
+      return;
+    }
     const res = await fetch(`/api/search?q=${encodeURIComponent(s)}`, { signal: state.searchAbort.signal });
     if (res.ok) renderDropdown((await res.json()).results || []);
   } catch (err) {
@@ -597,9 +623,15 @@ async function loadReport(lat, lng, name, sub) {
   clearError();
   els.loadingBanner.classList.remove("hidden");
   try {
-    const res = await fetch(`/api/report?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}&name=${encodeURIComponent(name)}&sub=${encodeURIComponent(sub)}`);
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "無法生成報告");
+    const useClient = await detectClientMode();
+    let data;
+    if (useClient) {
+      data = await clientBuildReport(lat, lng, name, sub);
+    } else {
+      const res = await fetch(`/api/report?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}&name=${encodeURIComponent(name)}&sub=${encodeURIComponent(sub)}`);
+      data = await res.json();
+      if (!res.ok) throw new Error(data.error || "無法生成報告");
+    }
     renderReport(data);
     els.reportView.scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (err) {
