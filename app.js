@@ -66,6 +66,7 @@ const els = {
   repCoords: document.getElementById("repCoords"),
   repTitle: document.getElementById("repTitle"),
   repGenTime: document.getElementById("repGenTime"),
+  shareLinkBtn: document.getElementById("shareLinkBtn"),
   setSlotABtn: document.getElementById("setSlotABtn"),
   setSlotBBtn: document.getElementById("setSlotBBtn"),
   downloadPdfBtn: document.getElementById("downloadPdfBtn"),
@@ -76,6 +77,7 @@ const els = {
   thinkTwiceList: document.getElementById("thinkTwiceList"),
 
   heroMapCard: document.getElementById("heroMapCard"),
+  recenterMapBtn: document.getElementById("recenterMapBtn"),
   expandMapBtn: document.getElementById("expandMapBtn"),
   mapBasisBar: document.getElementById("mapBasisBar"),
 
@@ -100,6 +102,7 @@ const els = {
 
   compareDrawer: document.getElementById("compareDrawer"),
   compareTableWrap: document.getElementById("compareTableWrap"),
+  shareCompareBtn: document.getElementById("shareCompareBtn"),
   clearCompareBtn: document.getElementById("clearCompareBtn"),
   closeCompareBtn: document.getElementById("closeCompareBtn"),
 };
@@ -236,7 +239,14 @@ function initOrUpdateMap(report) {
   const facs = ctx.facilities || {};
 
   if (!state.map) {
-    state.map = L.map("reportMap", { zoomControl: true, scrollWheelZoom: true }).setView([lat, lng], 15);
+    state.map = L.map("reportMap", {
+      zoomControl: true,
+      scrollWheelZoom: true,
+      minZoom: 11,
+      maxZoom: 19,
+      maxBounds: [[22.10, 113.78], [22.60, 114.50]],
+      maxBoundsViscosity: 0.85,
+    }).setView([lat, lng], 15);
     const landsdBase = L.tileLayer("https://mapapi.hkmapservice.gov.hk/gs/api/v1.0.0/xyz/basemap/WGS84/{z}/{x}/{y}.png", {
       maxZoom: 19, attribution: "© 香港特別行政區政府地政總署",
     });
@@ -265,9 +275,10 @@ function initOrUpdateMap(report) {
   const ozpPolys = ctx.ozp_polygons || [];
   ozpPolys.forEach((p) => {
     if (!p.coords || p.coords.length < 3) return;
-    const catLbl = p.cat === "green" ? "綠化／休憩（遮景風險較低）" : (p.cat === "cda" || p.cat === "gic" ? "留意未來發展／地盤風險（非預測）" : "法定用途");
+    const label = p.display_tc || `${p.desc_tc || "法定用途"}（${p.zone}）`;
+    const note = p.note_tc || (p.cat === "green" ? "綠化／休憩（遮景風險較低）" : (p.cat === "cda" || p.cat === "gic" ? "留意未來發展／地盤風險（非預測）" : "法定用途"));
     L.polygon(p.coords, ozpStyle(p.cat))
-      .bindPopup(`<strong>OZP：${esc(p.zone)}</strong><br/>${esc(p.desc_tc)}<br/>距離約 ${p.dist_m}m<br/><small>${catLbl}</small>`)
+      .bindPopup(`<strong>OZP：${esc(label)}</strong><br/>${esc(note)}<br/>距離約 ${p.dist_m}m`)
       .addTo(state.facGroups.ozp);
   });
   document.getElementById("cnt-ozp").textContent = String(ozpPolys.length);
@@ -532,22 +543,22 @@ function renderCompareTable() {
   const flRank = { low: 0, mid: 1, high: 2 };
   const rows = [
     {
-      lbl: "紅旗數目（愈少愈好）",
+      lbl: "紅旗數目",
       val: (r) => `${(r.red_flags || []).length} 個`,
       score: (r) => (r.red_flags || []).length,
-      dir: "min",
+      dir: "min", tag: "紅旗較少",
     },
     {
       lbl: "返中環年時間（估算）",
       val: (r) => cenOf(r).annual_hours != null ? `${cenOf(r).annual_hours}h（≈${cenOf(r).annual_days}日）` : "—",
       score: (r) => cenOf(r).annual_hours,
-      dir: "min",
+      dir: "min", tag: "車程較短",
     },
     {
       lbl: "返中環八達通年費",
       val: (r) => cenOf(r).annual_fare_hkd != null ? `HK$${cenOf(r).annual_fare_hkd.toLocaleString()}` : "—",
       score: (r) => cenOf(r).annual_fare_hkd,
-      dir: "min",
+      dir: "min", tag: "車費較平",
     },
     {
       lbl: "港鐵步程爬升（痛苦指數）",
@@ -557,25 +568,25 @@ function renderCompareTable() {
         return p.max_climb_m != null ? `${p.max_climb_m.toFixed(0)}m（${p.terrain_label_tc}）` : "—";
       },
       score: (r) => (gl(r, "traffic").elevation_profile || {}).max_climb_m,
-      dir: "min",
+      dir: "min", tag: "較少爬升",
     },
     {
       lbl: "步行有蓋／室內比例",
       val: (r) => { const p = gl(r, "traffic").elevation_profile || {}; return p.covered_pct != null ? `${p.covered_pct}%` : "—"; },
       score: (r) => (gl(r, "traffic").elevation_profile || {}).covered_pct,
-      dir: "max",
+      dir: "max", tag: "有蓋較多",
     },
     {
       lbl: "800m 停車場／EV",
       val: (r) => { const cp = gl(r, "traffic").carparks || {}; return cp.available ? `${cp.count_800m} 個（${cp.ev_count_800m} EV）` : "—"; },
       score: (r) => (gl(r, "traffic").carparks || {}).count_800m,
-      dir: "max",
+      dir: "max", tag: "車位較多",
     },
     {
       lbl: "300m 日常生活圈",
       val: (r) => gl(r, "amenities").essentials_300m != null ? `${gl(r, "amenities").essentials_300m} 處` : "—",
       score: (r) => gl(r, "amenities").essentials_300m,
-      dir: "max",
+      dir: "max", tag: "補給較密",
     },
     {
       lbl: "小／中學校網",
@@ -586,45 +597,51 @@ function renderCompareTable() {
       lbl: "24h 環境壓力",
       val: (r) => gl(r, "environment").badge_tc || "—",
       score: (r) => gl(r, "environment").stress_score,
-      dir: "min",
+      dir: "min", tag: "干擾源較少",
     },
     {
       lbl: "水浸風險／地勢 mPD",
-      val: (r) => { const f = gl(r, "safety_flood"); return `${f.badge_tc || "—"}（${f.elev_mpd ?? "—"} mPD${f.route_cutoff_risk ? " · 留意斷路" : ""}）`; },
+      val: (r) => { const f = gl(r, "safety_flood"); return `${f.badge_tc || "—"}（${f.elev_mpd ?? "—"} mPD）`; },
       score: (r) => flRank[gl(r, "safety_flood").level] ?? null,
-      dir: "min",
+      dir: "min", tag: "風險較低",
     },
     {
       lbl: "50m 註冊斜坡（坡費）",
       val: (r) => { const s = gl(r, "safety_flood").slopes50 || {}; return s.available ? `${s.count_50m} 個（私${s.private_count}）` : "—"; },
       score: (r) => (gl(r, "safety_flood").slopes50 || {}).private_count,
-      dir: "min",
+      dir: "min", tag: "私坡較少",
     },
     {
       lbl: "最近公立急症室",
       val: (r) => { const h = (gl(r, "medical").hospitals || [])[0]; return h ? `${h.name_tc}（${h.drive_min}分）` : "—"; },
       score: (r) => ((gl(r, "medical").hospitals || [])[0] || {}).drive_min,
-      dir: "min",
+      dir: "min", tag: "急症較近",
     },
     {
       lbl: "OZP 200m 留意用途",
-      val: (r) => { const o = gl(r, "future").ozp || {}; return o.available ? ((o.dev_risk_zones || []).join(", ") || "無") : "—"; },
+      val: (r) => {
+        const o = gl(r, "future").ozp || {};
+        if (!o.available) return "—";
+        const lbls = o.dev_risk_labels_tc || o.dev_risk_zones || [];
+        return lbls.length ? lbls.slice(0, 2).join("、") : "無";
+      },
       score: (r) => (gl(r, "future").ozp || {}).available ? (gl(r, "future").ozp.dev_risk_zones || []).length : null,
-      dir: "min",
+      dir: "min", tag: "留意地段較少",
     },
   ];
 
   const body = rows.map((row) => {
     const sA = row.score(A), sB = row.score(B);
-    let winA = false, winB = false;
+    let diffA = false, diffB = false;
     if (typeof sA === "number" && typeof sB === "number" && sA !== sB) {
-      if (row.dir === "min") { winA = sA < sB; winB = sB < sA; }
-      else { winA = sA > sB; winB = sB > sA; }
+      if (row.dir === "min") { diffA = sA < sB; diffB = sB < sA; }
+      else { diffA = sA > sB; diffB = sB > sA; }
     }
+    const tagHtml = row.tag ? `<span class="diff-tag">${esc(row.tag)}</span>` : "";
     return `<tr>
       <td class="row-label">${esc(row.lbl)}</td>
-      <td class="${winA ? "win-cell" : ""}">${esc(row.val(A))}${winA ? '<span class="win-badge">🏆 勝</span>' : ""}</td>
-      <td class="${winB ? "win-cell" : ""}">${esc(row.val(B))}${winB ? '<span class="win-badge">🏆 勝</span>' : ""}</td>
+      <td class="${diffA ? "diff-cell" : ""}">${esc(row.val(A))}${diffA ? tagHtml : ""}</td>
+      <td class="${diffB ? "diff-cell" : ""}">${esc(row.val(B))}${diffB ? tagHtml : ""}</td>
     </tr>`;
   }).join("");
 
@@ -687,25 +704,98 @@ function renderReport(report) {
   updateCompareUI();
 }
 
-async function loadReport(lat, lng, name, sub) {
+function syncUrlFromReport(report) {
+  if (!report?.address) return;
+  const p = new URLSearchParams();
+  p.set("lat", String(report.address.lat));
+  p.set("lng", String(report.address.lng));
+  p.set("name", report.address.name_tc || "");
+  if (report.address.sub_tc) p.set("sub", report.address.sub_tc);
+  const newUrl = `${window.location.pathname}?${p.toString()}`;
+  try { window.history.replaceState(null, "", newUrl); } catch {}
+}
+
+function buildCompareShareUrl() {
+  const A = state.slotA, B = state.slotB;
+  if (!A || !B) return window.location.href;
+  const p = new URLSearchParams();
+  p.set("compare", "1");
+  p.set("a_lat", String(A.address.lat)); p.set("a_lng", String(A.address.lng)); p.set("a_name", A.address.name_tc || "");
+  if (A.address.sub_tc) p.set("a_sub", A.address.sub_tc);
+  p.set("b_lat", String(B.address.lat)); p.set("b_lng", String(B.address.lng)); p.set("b_name", B.address.name_tc || "");
+  if (B.address.sub_tc) p.set("b_sub", B.address.sub_tc);
+  return `${window.location.origin}${window.location.pathname}?${p.toString()}`;
+}
+
+async function copyTextWithFeedback(text, btn, okLabel) {
+  const old = btn.textContent;
+  try {
+    if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text);
+    else window.prompt("複製以下連結：", text);
+    btn.textContent = okLabel;
+  } catch {
+    window.prompt("複製以下連結：", text);
+    btn.textContent = okLabel;
+  }
+  setTimeout(() => { btn.textContent = old; }, 2000);
+}
+
+async function fetchReportData(lat, lng, name, sub) {
+  const useClient = await detectClientMode();
+  if (useClient) return clientBuildReport(lat, lng, name, sub);
+  const res = await fetch(`/api/report?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}&name=${encodeURIComponent(name)}&sub=${encodeURIComponent(sub)}`);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "無法生成報告");
+  return data;
+}
+
+async function loadReport(lat, lng, name, sub, { scroll = true, updateUrl = true } = {}) {
   clearError();
   els.loadingBanner.classList.remove("hidden");
   try {
-    const useClient = await detectClientMode();
-    let data;
-    if (useClient) {
-      data = await clientBuildReport(lat, lng, name, sub);
-    } else {
-      const res = await fetch(`/api/report?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}&name=${encodeURIComponent(name)}&sub=${encodeURIComponent(sub)}`);
-      data = await res.json();
-      if (!res.ok) throw new Error(data.error || "無法生成報告");
-    }
+    const data = await fetchReportData(lat, lng, name, sub);
     renderReport(data);
-    els.reportView.scrollIntoView({ behavior: "smooth", block: "start" });
+    if (updateUrl) syncUrlFromReport(data);
+    if (scroll) els.reportView.scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (err) {
     showError(`分析失敗：${err.message}`);
   } finally {
     els.loadingBanner.classList.add("hidden");
+  }
+}
+
+async function initFromUrl() {
+  const p = new URLSearchParams(window.location.search);
+  const inHk = (la, lo) => Number.isFinite(la) && Number.isFinite(lo) && la >= 22.14 && la <= 22.58 && lo >= 113.81 && lo <= 114.45;
+  if (p.get("compare") === "1") {
+    const aLat = Number(p.get("a_lat")), aLng = Number(p.get("a_lng"));
+    const bLat = Number(p.get("b_lat")), bLng = Number(p.get("b_lng"));
+    if (inHk(aLat, aLng) && inHk(bLat, bLng)) {
+      els.loadingBanner.classList.remove("hidden");
+      try {
+        const [rA, rB] = await Promise.all([
+          fetchReportData(aLat, aLng, p.get("a_name") || `${aLat.toFixed(4)}, ${aLng.toFixed(4)}`, p.get("a_sub") || ""),
+          fetchReportData(bLat, bLng, p.get("b_name") || `${bLat.toFixed(4)}, ${bLng.toFixed(4)}`, p.get("b_sub") || ""),
+        ]);
+        state.slotA = rA; state.slotB = rB;
+        renderReport(rA);
+        renderCompareTable();
+        els.compareDrawer.classList.remove("hidden");
+      } catch (err) {
+        showError(`對比連結載入失敗：${err.message}`);
+      } finally {
+        els.loadingBanner.classList.add("hidden");
+      }
+      return;
+    }
+  }
+  const lat = Number(p.get("lat")), lng = Number(p.get("lng"));
+  if (p.has("lat") && p.has("lng") && inHk(lat, lng)) {
+    const name = p.get("name") || `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+    const sub = p.get("sub") || "";
+    els.searchInput.value = name;
+    els.searchClearBtn.classList.remove("hidden");
+    await loadReport(lat, lng, name, sub, { scroll: false, updateUrl: false });
   }
 }
 
@@ -728,10 +818,24 @@ document.querySelectorAll(".fac-chip").forEach((btn) => {
     }
   });
 });
+els.recenterMapBtn.addEventListener("click", () => {
+  if (state.map && state.currentReport?.map_context?.center) {
+    state.map.setView(state.currentReport.map_context.center, 15, { animate: true });
+  }
+});
 els.expandMapBtn.addEventListener("click", () => {
   const isFull = els.heroMapCard.classList.toggle("map-fullscreen");
   els.expandMapBtn.textContent = isFull ? "縮小返回報告" : "放大全螢幕地圖";
   setTimeout(() => { if (state.map) state.map.invalidateSize(); }, 120);
+});
+
+// Share Links (Feature: Deep-link URL)
+els.shareLinkBtn.addEventListener("click", () => {
+  if (state.currentReport) syncUrlFromReport(state.currentReport);
+  copyTextWithFeedback(window.location.href, els.shareLinkBtn, "✅ 已複製連結");
+});
+els.shareCompareBtn.addEventListener("click", () => {
+  copyTextWithFeedback(buildCompareShareUrl(), els.shareCompareBtn, "✅ 已複製對比連結");
 });
 
 // Compare Slots A / B
@@ -754,3 +858,4 @@ els.downloadPdfBtn.addEventListener("click", async () => {
 });
 
 initSearchEvents();
+initFromUrl();
