@@ -83,6 +83,8 @@ const els = {
   annualHero: document.getElementById("annualHero"),
   terrainSub: document.getElementById("terrainSub"),
   elevationChartWrap: document.getElementById("elevationChartWrap"),
+  walkBadgesRow: document.getElementById("walkBadgesRow"),
+  walkRouteNote: document.getElementById("walkRouteNote"),
   painVerdictBar: document.getElementById("painVerdictBar"),
 
   dailyLayersGrid: document.getElementById("dailyLayersGrid"),
@@ -286,9 +288,15 @@ function initOrUpdateMap(report) {
 
   const mtr = ctx.nearest_mtr;
   if (mtr) {
-    L.polyline([[lat, lng], [mtr.lat, mtr.lng]], { color: "#0f4c81", weight: 3, dashArray: "6 6", opacity: 0.85 }).addTo(state.facGroups.mtr);
+    if (ctx.ped_route_coords && ctx.ped_route_coords.length >= 2) {
+      L.polyline(ctx.ped_route_coords, { color: "#0284c7", weight: 4.5, opacity: 0.92, lineJoin: "round", lineCap: "round" })
+        .bindPopup(`<strong>地政總署 3D 行人建議路線</strong><br/>往港鐵${esc(mtr.name_tc)}站：${mtr.walk_m}m（約 ${mtr.walk_min} 分鐘）`)
+        .addTo(state.facGroups.mtr);
+    } else {
+      L.polyline([[lat, lng], [mtr.lat, mtr.lng]], { color: "#0f4c81", weight: 3, dashArray: "6 6", opacity: 0.85 }).addTo(state.facGroups.mtr);
+    }
     L.marker([mtr.lat, mtr.lng], { icon: makeEmojiIcon("🚇", "fac-pin-mtr") })
-      .bindPopup(`<strong>港鐵${esc(mtr.name_tc)}站</strong><br/>估算步行 ${mtr.walk_min} 分鐘`).addTo(state.facGroups.mtr);
+      .bindPopup(`<strong>港鐵${esc(mtr.name_tc)}站</strong><br/>${ctx.ped_route_source === "csdi_3dpn" ? "3D 步行路線" : "估算步行"} ${mtr.walk_m}m（約 ${mtr.walk_min} 分鐘）`).addTo(state.facGroups.mtr);
   }
   document.getElementById("cnt-mtr").textContent = mtr ? "1" : "0";
 
@@ -357,8 +365,9 @@ function renderElevationChart(trafficLayer) {
   const prof = trafficLayer.elevation_profile || {};
   const pts = prof.profile || [];
   const mtr = (trafficLayer.nearest_mtr || [])[0];
+  const is3dpn = prof.source === "csdi_3dpn";
   els.terrainSub.textContent = mtr
-    ? `屋苑 → 港鐵${mtr.name_tc}站（${mtr.walk_m}m / ${mtr.walk_min} 分鐘）· LiDAR 裸地估算，未計天橋／電梯`
+    ? `屋苑 → 港鐵${mtr.name_tc}站（${mtr.walk_m}m / ${mtr.walk_min} 分鐘）· ${is3dpn ? "CSDI 3D 行人網絡（藍色虛線＝扶手梯／升降機）" : "LiDAR 裸地估算，未計天橋／電梯"}`
     : "";
 
   if (pts.length < 2) {
@@ -376,12 +385,23 @@ function renderElevationChart(trafficLayer) {
     const areaPath = `${linePath} L${xOf(maxDist).toFixed(1)},${H - padB} L${padL},${H - padB} Z`;
     const strokeCol = prof.terrain_level === "poor" ? "#dc2626" : prof.terrain_level === "mid" ? "#d97706" : "#059669";
     const fillCol = prof.terrain_level === "poor" ? "rgba(220,38,38,0.14)" : prof.terrain_level === "mid" ? "rgba(217,119,6,0.14)" : "rgba(5,150,105,0.14)";
+    let mechOverlay = "";
+    if (is3dpn) {
+      const segs = [];
+      for (let i = 1; i < pts.length; i++) {
+        if (pts[i].mech) {
+          segs.push(`<line x1="${xOf(pts[i - 1].dist_m).toFixed(1)}" y1="${yOf(pts[i - 1].mpd).toFixed(1)}" x2="${xOf(pts[i].dist_m).toFixed(1)}" y2="${yOf(pts[i].mpd).toFixed(1)}" stroke="#0284c7" stroke-width="3.2" stroke-dasharray="4 3" stroke-linecap="round" />`);
+        }
+      }
+      mechOverlay = segs.join("");
+    }
     els.elevationChartWrap.innerHTML = `
-      <svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="前往港鐵高度剖面圖">
+      <svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="前往港鐵 3D 高度剖面圖">
         <line x1="${padL}" y1="${padT}" x2="${W - padR}" y2="${padT}" stroke="#e2e8f0" stroke-dasharray="3 3" />
         <line x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}" stroke="#cbd5e1" />
         <path d="${areaPath}" fill="${fillCol}" />
         <path d="${linePath}" fill="none" stroke="${strokeCol}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+        ${mechOverlay}
         <circle cx="${xOf(pts[0].dist_m)}" cy="${yOf(pts[0].mpd)}" r="4" fill="#e11d48" />
         <circle cx="${xOf(pts[pts.length - 1].dist_m)}" cy="${yOf(pts[pts.length - 1].mpd)}" r="4" fill="#0f4c81" />
         <text x="4" y="${padT + 4}" font-size="10" fill="#64748b">${maxE.toFixed(0)}m</text>
@@ -391,10 +411,48 @@ function renderElevationChart(trafficLayer) {
       </svg>`;
   }
 
+  // Walkin' HK badges
+  if (is3dpn) {
+    const badges = [];
+    const cov = prof.covered_pct ?? 0;
+    badges.push(`<span class="walk-pill ${cov >= 60 ? "ok" : "info"}">☂️ 有蓋／室內約 ${cov}%</span>`);
+    const st = prof.stairs_count ?? 0;
+    badges.push(`<span class="walk-pill ${st >= 3 ? "warn" : (st >= 1 ? "info" : "ok")}">🪜 樓梯 ${st} 段</span>`);
+    const es = prof.escalator_count ?? 0, li = prof.lift_count ?? 0;
+    if (es > 0 || li > 0) {
+      badges.push(`<span class="walk-pill ok">🎢 扶手梯 ${es} · 🛗 升降機 ${li}</span>`);
+    }
+    const bf = prof.barrier_free || {};
+    if (bf.available === true) {
+      badges.push(`<span class="walk-pill ${bf.detour_m <= 150 ? "ok" : "warn"}">♿ 無障礙路線：${bf.walk_m}m（${bf.walk_min}分）</span>`);
+    } else if (bf.available === false) {
+      badges.push(`<span class="walk-pill warn">♿ 官方未見全段無障礙</span>`);
+    }
+    els.walkBadgesRow.innerHTML = badges.join("");
+    els.walkRouteNote.textContent = (prof.route_highlights && prof.route_highlights.length)
+      ? `經：${prof.route_highlights.join(" → ")}`
+      : "";
+  } else {
+    els.walkBadgesRow.innerHTML = `<span class="walk-pill info">ℹ️ 3D 行人網絡未覆蓋此點，回退 LiDAR 估算</span>`;
+    els.walkRouteNote.textContent = "";
+  }
+
   const climb = prof.max_climb_m;
   const fl = climb != null ? Math.round(climb / 3.0) : null;
   els.painVerdictBar.className = `pain-verdict-bar ${prof.terrain_level || ""}`;
-  els.painVerdictBar.textContent = climb == null ? "坡度數據未有提供" : (climb <= 8 ? `全平路（爬升 ${climb.toFixed(0)}m）—— 推 BB 車／長者輕鬆` : `要爬約 ${fl} 層樓高嘅斜路（總爬升 ${climb.toFixed(0)}m，最大坡度約 ${prof.max_grade_pct}%）`);
+  if (is3dpn) {
+    const st = prof.stairs_count ?? 0;
+    if (prof.terrain_level === "good") {
+      const mTxt = (prof.mech_vert_m >= 5) ? "（垂直落差由扶手梯／升降機代勞）" : "";
+      els.painVerdictBar.textContent = `平路易行（室外爬升 ${climb.toFixed(0)}m · 0 段樓梯）${mTxt} —— 推 BB 車／長者輕鬆`;
+    } else if (prof.terrain_level === "mid") {
+      els.painVerdictBar.textContent = `緩斜／少許梯級：室外爬升約 ${climb.toFixed(0)}m，途經 ${st} 段樓梯（最大坡度約 ${prof.max_grade_pct}%）`;
+    } else {
+      els.painVerdictBar.textContent = `長命斜／多段樓梯：室外爬升約 ${climb.toFixed(0)}m（≈${fl} 層樓），途經 ${st} 段樓梯`;
+    }
+  } else {
+    els.painVerdictBar.textContent = climb == null ? "坡度數據未有提供" : (climb <= 8 ? `全平路（爬升 ${climb.toFixed(0)}m）—— 推 BB 車／長者輕鬆` : `要爬約 ${fl} 層樓高嘅斜路（總爬升 ${climb.toFixed(0)}m，最大坡度約 ${prof.max_grade_pct}%）`);
+  }
 }
 
 function buildLayerCardHtml(layer, num) {
@@ -493,9 +551,19 @@ function renderCompareTable() {
     },
     {
       lbl: "港鐵步程爬升（痛苦指數）",
-      val: (r) => { const p = gl(r, "traffic").elevation_profile || {}; return p.max_climb_m != null ? `${p.max_climb_m.toFixed(0)}m（${p.terrain_label_tc}）` : "—"; },
+      val: (r) => {
+        const p = gl(r, "traffic").elevation_profile || {};
+        if (p.source === "csdi_3dpn") return `室外爬升 ${p.max_climb_m.toFixed(0)}m · 樓梯 ${p.stairs_count} 段（有蓋 ${p.covered_pct}%）`;
+        return p.max_climb_m != null ? `${p.max_climb_m.toFixed(0)}m（${p.terrain_label_tc}）` : "—";
+      },
       score: (r) => (gl(r, "traffic").elevation_profile || {}).max_climb_m,
       dir: "min",
+    },
+    {
+      lbl: "步行有蓋／室內比例",
+      val: (r) => { const p = gl(r, "traffic").elevation_profile || {}; return p.covered_pct != null ? `${p.covered_pct}%` : "—"; },
+      score: (r) => (gl(r, "traffic").elevation_profile || {}).covered_pct,
+      dir: "max",
     },
     {
       lbl: "800m 停車場／EV",

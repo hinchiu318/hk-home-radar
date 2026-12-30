@@ -80,8 +80,14 @@ AE_BASIS_TC = (
     "醫療數據基準：醫管局公開 API（aedwtdata2-tc.json，約每 15 分鐘更新）第 3 及 4–5 類輪候中位數；"
     "車程由醫院官方座標按直線 × 1.32 道路系數估算（過海加 12 分鐘緩衝），只作一般參考，緊急情況請致電 999。"
 )
+WALK_BASIS_TC = (
+    "地政總署 3D 行人網絡路線搜尋 API (CSDI 3D Pedestrian Network / Walkin' HK)："
+    "採用建議路線（travelMode=3，優先有蓋商場／天橋／扶手電梯）及無障礙路線（travelMode=2，升降機／斜道），"
+    "並扣除機械扶手電梯與升降機垂直高度以計算真實室外爬升；偏遠離島無 3D 網覆蓋時自動回退至 LiDAR 裸地估算。"
+)
 
 # Public API endpoints
+CSDI_PED_ROUTE_URL = "https://mapapi.hkmapservice.gov.hk/PedRoute/NAServer/route/solve"
 MAPGOV_SEARCH_URL = "https://www.map.gov.hk/gs/api/v1.0.0/locationSearch"
 ALS_SEARCH_URL = "https://www.als.gov.hk/lookup"
 CSDI_POA_URL = (
@@ -462,6 +468,296 @@ _report_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 
 _osm_lock = threading.Lock()
 _osm_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+
+_ped_lock = threading.Lock()
+_ped_cache: dict[str, tuple[float, dict[str, Any] | None]] = {}
+
+_COVERED_KEYWORDS = (
+    "商場", "中心", "天橋", "行人隧道", "隧道", "大堂", "出口", "夾層",
+    "走廊", "二樓", "一樓", "三樓", "四樓", "地庫", "平台", "車站",
+    "鐵路站", "廣場", "有蓋", "站",
+)
+
+
+def _query_ped_route_raw(
+    lat1: float, lng1: float, lat2: float, lng2: float, travel_mode: str = "3", timeout: float = 6.0
+) -> dict[str, Any] | None:
+    stops = {
+        "features": [
+            {
+                "attributes": {"Name": "Origin"},
+                "geometry": {"spatialReference": {"latestWkid": 4326}, "x": lng1, "y": lat1},
+            },
+            {
+                "attributes": {"Name": "MTR"},
+                "geometry": {"spatialReference": {"latestWkid": 4326}, "x": lng2, "y": lat2},
+            },
+        ]
+    }
+    try:
+        r = requests.get(
+            CSDI_PED_ROUTE_URL,
+            params={
+                "stops": json.dumps(stops, ensure_ascii=False),
+                "travelMode": travel_mode,
+                "directionsLanguage": "zh-HK",
+                "outSR": "4326",
+                "f": "json",
+                "returnZ": "true",
+                "returnDirections": "true",
+                "directionStyleName": "NA Campus",
+            },
+            timeout=timeout,
+            headers={"User-Agent": "HK-Home-Radar/3.0"},
+        )
+        if not r.ok:
+            return None
+        data = r.json()
+        if "error" in data:
+            return None
+        r_feats = (data.get("routes") or {}).get("features") or []
+        if not r_feats:
+            return None
+        return data
+    except Exception:
+        return None
+
+
+def _is_step_covered(text: str, is_mech: bool) -> bool:
+    if is_mech:
+        return True
+    cleaned = text.replace("巴士站", "")
+    return any(k in cleaned for k in _COVERED_KEYWORDS)
+
+
+def _parse_ped_route(data: dict[str, Any], travel_mode: str) -> dict[str, Any] | None:
+    try:
+        rf = data["routes"]["features"][0]
+        paths = rf["geometry"]["paths"][0]
+        if not paths or len(paths) < 2:
+            return None
+        total_len = float((rf.get("attributes") or {}).get("Total_Length") or paths[-1][3] or 0.0)
+        if total_len <= 0.0:
+            return None
+        dir_obj = (data.get("directions") or [{}])[0]
+        summary = dir_obj.get("summary") or {}
+        total_time = float(summary.get("totalTime") or (total_len / 60.0))
+        dir_feats = dir_obj.get("features") or []
+
+        steps: list[tuple[float, float, float, str, bool, bool, bool, bool]] = []
+        cum = 0.0
+        escalator_count = 0
+        lift_count = 0
+        stairs_count = 0
+        covered_len = 0.0
+        route_highlights: list[str] = []
+        seen_hl: set[str] = set()
+
+        for df in dir_feats:
+            a = df.get("attributes") or {}
+            seg_len = float(a.get("length") or 0.0)
+            text = str(a.get("text") or "").strip()
+            is_esc = ("自動扶梯" in text) or ("扶手電梯" in text)
+            is_lift = ("搭乘電梯" in text) or ("升降機" in text)
+            is_stairs = ("走樓梯" in text) or ("樓梯" in text)
+            is_mech = is_esc or is_lift
+            is_cov = _is_step_covered(text, is_mech)
+            if is_esc:
+                escalator_count += 1
+            if is_lift:
+                lift_count += 1
+            if is_stairs:
+                stairs_count += 1
+            if is_cov and seg_len > 0:
+                covered_len += seg_len
+            steps.append((cum, cum + seg_len, seg_len, text, is_mech, is_cov, is_esc, is_lift))
+            cum += seg_len
+
+            if len(route_highlights) < 4 and "沿" in text:
+                m_hl = re.search(r"沿\s*([^\s，。]+?)(?:\s*朝|\s*行走|\s*$)", text)
+                if m_hl:
+                    hl = re.sub(r"(過路處|車輛出入口)$", "", m_hl.group(1)).strip(" \u3000")
+                    if hl and hl not in seen_hl and not any(bad in hl for bad in ("並直行", "右邊", "左邊", "前方", "繼續")):
+                        seen_hl.add(hl)
+                        route_highlights.append(hl)
+
+        def step_flags_at(m_val: float) -> tuple[bool, bool]:
+            for s0, s1, seg_l, _t, is_mech, is_cov, _e, _li in steps:
+                if seg_l > 0 and s0 <= m_val <= s1 + 0.05:
+                    return is_mech, is_cov
+            return False, False
+
+        # Compute real outdoor elevation climb excluding mechanical steps (escalators / lifts)
+        mech_vert_m = 0.0
+        outdoor_spans: list[list[tuple[float, float]]] = []
+        cur_span: list[tuple[float, float]] = []
+        outdoor_points: list[tuple[float, float]] = []
+        vert_flags: list[tuple[float, float, bool, bool]] = []
+
+        for idx, pt in enumerate(paths):
+            lng_p, lat_p = float(pt[0]), float(pt[1])
+            z_p = float(pt[2]) if len(pt) > 2 else 0.0
+            m_p = float(pt[3]) if len(pt) > 3 else 0.0
+            if idx == 0:
+                is_m, is_c = step_flags_at(0.01)
+            else:
+                prev = paths[idx - 1]
+                prev_m = float(prev[3]) if len(prev) > 3 else 0.0
+                prev_z = float(prev[2]) if len(prev) > 2 else z_p
+                mid_m = 0.5 * (prev_m + m_p)
+                is_m, is_c = step_flags_at(mid_m)
+                if is_m:
+                    mech_vert_m += abs(z_p - prev_z)
+                    if cur_span:
+                        outdoor_spans.append(cur_span)
+                        cur_span = []
+                else:
+                    if not cur_span:
+                        cur_span.append((prev_m, prev_z))
+                    cur_span.append((m_p, z_p))
+            vert_flags.append((m_p, z_p, is_m, is_c))
+            if not is_c:
+                outdoor_points.append((lat_p, lng_p))
+        if cur_span:
+            outdoor_spans.append(cur_span)
+
+        outdoor_up_m = 0.0
+        outdoor_down_m = 0.0
+        max_grade_pct = 0.0
+        for sp in outdoor_spans:
+            if len(sp) < 2:
+                continue
+            rs: list[tuple[float, float]] = [sp[0]]
+            for m_v, z_v in sp[1:-1]:
+                if m_v - rs[-1][0] >= 8.0:
+                    rs.append((m_v, z_v))
+            if rs[-1] != sp[-1]:
+                rs.append(sp[-1])
+            for j in range(1, len(rs)):
+                ds = rs[j][0] - rs[j - 1][0]
+                dz = rs[j][1] - rs[j - 1][1]
+                if dz > 0.35:
+                    outdoor_up_m += dz
+                elif dz < -0.35:
+                    outdoor_down_m += abs(dz)
+                if ds >= 6.0:
+                    max_grade_pct = max(max_grade_pct, abs(dz) / ds * 100.0)
+
+        max_grade_pct = min(35.0, max_grade_pct)
+        outdoor_climb_m = round(max(outdoor_up_m, outdoor_down_m), 1)
+        covered_pct = min(100, round(covered_len / max(1.0, total_len) * 100))
+
+        # Downsample polyline (<=90 pts)
+        n_pts = len(paths)
+        step_rc = max(1, math.ceil(n_pts / 88))
+        route_coords = [[round(float(paths[i][1]), 6), round(float(paths[i][0]), 6)] for i in range(0, n_pts, step_rc)]
+        last_ll = [round(float(paths[-1][1]), 6), round(float(paths[-1][0]), 6)]
+        if route_coords[-1] != last_ll:
+            route_coords.append(last_ll)
+
+        # Downsample elevation profile (<=36 pts, preserving mech transitions & endpoints)
+        keep_idx: set[int] = {0, n_pts - 1}
+        for i in range(1, n_pts):
+            if vert_flags[i][2] != vert_flags[i - 1][2]:
+                keep_idx.add(i - 1)
+                keep_idx.add(i)
+        step_pf = max(1, math.ceil(n_pts / 30))
+        for i in range(0, n_pts, step_pf):
+            if len(keep_idx) >= 36:
+                break
+            keep_idx.add(i)
+        profile = [
+            {
+                "dist_m": round(vert_flags[i][0]),
+                "mpd": round(vert_flags[i][1], 1),
+                "mech": vert_flags[i][2],
+                "covered": vert_flags[i][3],
+            }
+            for i in sorted(keep_idx)
+        ]
+
+        if outdoor_climb_m <= 8.0 and stairs_count == 0:
+            terrain_level = "good"
+            terrain_label_tc = "平路／機械代勞易行" if mech_vert_m >= 5.0 else "全平路／極輕微起伏"
+        elif outdoor_climb_m <= 20.0 and stairs_count <= 2:
+            terrain_level = "mid"
+            terrain_label_tc = "緩斜／少許梯級"
+        else:
+            terrain_level = "poor"
+            terrain_label_tc = "長命斜／多段樓梯"
+
+        return {
+            "source": "csdi_3dpn",
+            "travel_mode": travel_mode,
+            "walk_m": round(total_len),
+            "walk_min": max(1, round(total_time)),
+            "origin_mpd": round(float(paths[0][2]), 1),
+            "dest_mpd": round(float(paths[-1][2]), 1),
+            "net_diff_m": round(float(paths[0][2]) - float(paths[-1][2]), 1),
+            "climb_to_mtr_m": round(outdoor_up_m, 1),
+            "climb_home_m": round(outdoor_down_m, 1),
+            "max_climb_m": outdoor_climb_m,
+            "mech_vert_m": round(mech_vert_m, 1),
+            "max_grade_pct": round(max_grade_pct, 1),
+            "stairs_count": stairs_count,
+            "escalator_count": escalator_count,
+            "lift_count": lift_count,
+            "covered_pct": covered_pct,
+            "route_highlights": route_highlights,
+            "profile": profile,
+            "route_coords": route_coords,
+            "outdoor_points": outdoor_points,
+            "terrain_label_tc": terrain_label_tc,
+            "terrain_level": terrain_level,
+        }
+    except Exception:
+        return None
+
+
+def fetch_ped_route(lat1: float, lng1: float, lat2: float, lng2: float) -> dict[str, Any] | None:
+    key = f"{lat1:.4f},{lng1:.4f}->{lat2:.4f},{lng2:.4f}"
+    now = time.monotonic()
+    with _ped_lock:
+        hit = _ped_cache.get(key)
+        if hit and (now - hit[0]) < 1800.0:
+            return hit[1]
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        f_rec = pool.submit(_query_ped_route_raw, lat1, lng1, lat2, lng2, "3", 6.0)
+        f_bf = pool.submit(_query_ped_route_raw, lat1, lng1, lat2, lng2, "2", 6.0)
+        rec_raw = f_rec.result()
+        bf_raw = f_bf.result()
+
+    primary_mode = "3"
+    if rec_raw is None:
+        rec_raw = _query_ped_route_raw(lat1, lng1, lat2, lng2, "1", 6.0)
+        primary_mode = "1"
+
+    parsed = _parse_ped_route(rec_raw, primary_mode) if rec_raw else None
+    if parsed is not None:
+        bf_info: dict[str, Any] = {"available": False, "walk_m": None, "walk_min": None, "detour_m": None}
+        if bf_raw is not None:
+            try:
+                bf_rf = bf_raw["routes"]["features"][0]
+                bf_len = float((bf_rf.get("attributes") or {}).get("Total_Length") or 0.0)
+                bf_summ = (bf_raw.get("directions") or [{}])[0].get("summary") or {}
+                bf_time = float(bf_summ.get("totalTime") or (bf_len / 60.0))
+                if bf_len > 0:
+                    bf_info = {
+                        "available": True,
+                        "walk_m": round(bf_len),
+                        "walk_min": max(1, round(bf_time)),
+                        "detour_m": max(0, round(bf_len - parsed["walk_m"])),
+                    }
+            except Exception:
+                pass
+        parsed["barrier_free"] = bf_info
+
+    with _ped_lock:
+        if len(_ped_cache) > 128:
+            _ped_cache.clear()
+        _ped_cache[key] = (now, parsed)
+    return parsed
 
 
 def _point_in_ring(e: float, n: float, ring: list[list[float]]) -> bool:
@@ -1106,13 +1402,13 @@ def _fmt_poi(item: dict[str, Any] | None) -> str:
 def build_report(
     hydro: LocalHydroStore, transit: LocalTransitIndex, lat: float, lng: float, name: str, sub: str
 ) -> dict[str, Any]:
-    cache_key = f"v3|{lat:.4f},{lng:.4f}|{name}"
+    cache_key = f"v4|{lat:.4f},{lng:.4f}|{name}"
     now_mono = time.monotonic()
     with _report_lock:
         if cache_key in _report_cache and (now_mono - _report_cache[cache_key][0]) < 180.0:
             return _report_cache[cache_key][1]
 
-    # 1. Local computations (LiDAR, Pluvial, MTR, Commute Annual Cost, Hotspots, Future Projects)
+    # 1. Local computations (LiDAR, Pluvial, MTR, Hotspots, Future Projects)
     lidar = hydro.sample_lidar_point(lat, lng, search_land=True)
     pluv = hydro.sample_pluvial(lat, lng)
     tg_key = hydro.get_tide_gauge_key(lat, lng)
@@ -1128,36 +1424,8 @@ def build_report(
     lvl_2100 = float(proj.get("2100", {}).get("SSP5-8.5", {}).get("median", {}).get("levels", {}).get("50", {}).get(tg_key, pres_50 + 0.9))
 
     nearest_mtrs = find_nearest_mtr(lat, lng, limit=2)
-    mtr = nearest_mtrs[0]
-    elev_prof = hydro.sample_elevation_profile(lat, lng, mtr["lat"], mtr["lng"], steps=25)
-    route_max_pluv = hydro.sample_route_max_pluvial(lat, lng, mtr["lat"], mtr["lng"], steps=25)
-
-    # Feature J: Commute Annual Cost (time & real Octopus fares across 4 work hubs, 240 working days/yr)
-    commute_annual = []
-    for dest_code, dest_label in [("CEN", "中環"), ("ADM", "金鐘"), ("KWT", "觀塘"), ("TST", "尖沙咀")]:
-        est = mtr_route_estimate(mtr["code"], dest_code)
-        if not est:
-            continue
-        one_way = mtr["walk_min"] + est["minutes"]
-        daily_rt = one_way * 2
-        ann_hrs = round(daily_rt * 240 / 60)
-        ann_days = round(ann_hrs / 24, 1)
-        fare = transit.get_mtr_fare(mtr["code"], dest_code)
-        ann_fare = round(fare * 480) if fare is not None else None
-        commute_annual.append({
-            "dest_code": dest_code,
-            "dest": dest_label,
-            "transfers": est["transfers"],
-            "one_way_min": one_way,
-            "daily_roundtrip_min": daily_rt,
-            "annual_hours": ann_hrs,
-            "annual_days": ann_days,
-            "single_fare_hkd": fare,
-            "annual_fare_hkd": ann_fare,
-        })
-    air_est = mtr_route_estimate(mtr["code"], "AIR")
-    air_min = (mtr["walk_min"] + air_est["minutes"]) if air_est else None
-    cen_ann = next((x for x in commute_annual if x["dest_code"] == "CEN"), None)
+    mtr = dict(nearest_mtrs[0])
+    nearest_mtrs[0] = mtr
 
     bus_gmb = transit.find_nearby(lat, lng, radius_m=320.0)
     flight = check_airport_flight_path(lat, lng)
@@ -1184,14 +1452,16 @@ def build_report(
         key=lambda x: x["dist_m"],
     )
 
-    # 2. Concurrent live open-data fan-out
-    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+    # 2. Concurrent live open-data fan-out (incl. LandsD 3D Pedestrian Network)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=7) as pool:
+        f_ped = pool.submit(fetch_ped_route, lat, lng, mtr["lat"], mtr["lng"])
         f_poa = pool.submit(fetch_edb_poa, lat, lng)
         f_ha = pool.submit(fetch_ha_aed)
         f_cp = pool.submit(fetch_td_carparks_nearby, lat, lng, 800.0)
         f_sl50 = pool.submit(fetch_cedd_slopes_50m, lat, lng)
         f_ozp = pool.submit(fetch_ozp_nearby, lat, lng, 200.0)
         f_osm = pool.submit(fetch_osm_context, lat, lng)
+        ped_route = f_ped.result()
         poa = f_poa.result()
         ha = f_ha.result()
         carparks = f_cp.result()
@@ -1199,49 +1469,136 @@ def build_report(
         ozp = f_ozp.result()
         osm = f_osm.result()
 
+    if ped_route is not None:
+        elev_prof = dict(ped_route)
+        outdoor_pts = elev_prof.pop("outdoor_points", [])
+        mtr["walk_m"] = elev_prof["walk_m"]
+        mtr["walk_min"] = elev_prof["walk_min"]
+        mtr["walk_source"] = "csdi_3dpn"
+        arr_rp200 = hydro.pluv.get("rp200")
+        route_max_pluv = 0.0
+        if arr_rp200 is not None and outdoor_pts:
+            mx = 0.0
+            for plat, plng in outdoor_pts:
+                px, py = hydro._latlng_to_xy(plat, plng, arr_rp200.shape)
+                val = float(arr_rp200[py, px]) / 50.0
+                if val > mx:
+                    mx = val
+            route_max_pluv = round(mx if mx >= 0.15 else 0.0, 2)
+    else:
+        elev_prof = hydro.sample_elevation_profile(lat, lng, mtr["lat"], mtr["lng"], steps=25)
+        elev_prof.update({
+            "source": "lidar_fallback",
+            "travel_mode": None,
+            "walk_m": mtr["walk_m"],
+            "walk_min": mtr["walk_min"],
+            "mech_vert_m": 0.0,
+            "stairs_count": None,
+            "escalator_count": None,
+            "lift_count": None,
+            "covered_pct": None,
+            "barrier_free": {"available": None, "walk_m": None, "walk_min": None, "detour_m": None},
+            "route_highlights": [],
+            "route_coords": [],
+        })
+        mtr["walk_source"] = "lidar_fallback"
+        route_max_pluv = hydro.sample_route_max_pluvial(lat, lng, mtr["lat"], mtr["lng"], steps=25)
+
+    # Feature J: Commute Annual Cost (uses real 3D walking time when available)
+    commute_annual = []
+    for dest_code, dest_label in [("CEN", "中環"), ("ADM", "金鐘"), ("KWT", "觀塘"), ("TST", "尖沙咀")]:
+        est = mtr_route_estimate(mtr["code"], dest_code)
+        if not est:
+            continue
+        one_way = mtr["walk_min"] + est["minutes"]
+        daily_rt = one_way * 2
+        ann_hrs = round(daily_rt * 240 / 60)
+        ann_days = round(ann_hrs / 24, 1)
+        fare = transit.get_mtr_fare(mtr["code"], dest_code)
+        ann_fare = round(fare * 480) if fare is not None else None
+        commute_annual.append({
+            "dest_code": dest_code,
+            "dest": dest_label,
+            "transfers": est["transfers"],
+            "one_way_min": one_way,
+            "daily_roundtrip_min": daily_rt,
+            "annual_hours": ann_hrs,
+            "annual_days": ann_days,
+            "single_fare_hkd": fare,
+            "annual_fare_hkd": ann_fare,
+        })
+    air_est = mtr_route_estimate(mtr["code"], "AIR")
+    air_min = (mtr["walk_min"] + air_est["minutes"]) if air_est else None
+    cen_ann = next((x for x in commute_annual if x["dest_code"] == "CEN"), None)
+
     # ============================================================
-    # LAYER 1: 交通層 (A: 真實行路痛苦指數 + J: 通勤年成本)
+    # LAYER 1: 交通層 (A: 3D 行人網絡真實行路痛苦指數 + J: 通勤年成本)
     # ============================================================
+    is_3dpn = elev_prof.get("source") == "csdi_3dpn"
     climb_m = elev_prof["max_climb_m"]
     walk_min = mtr["walk_min"]
+    stairs_n = elev_prof.get("stairs_count")
+    esc_n = elev_prof.get("escalator_count") or 0
+    lift_n = elev_prof.get("lift_count") or 0
+    cov_pct = elev_prof.get("covered_pct")
+    bf_info = elev_prof.get("barrier_free") or {}
     floors_eq = round(climb_m / 3.0) if climb_m is not None else None
     if walk_min <= 8 and elev_prof["terrain_level"] == "good":
         l1_level, l1_badge = "good", "平路易行"
     elif elev_prof["terrain_level"] == "poor":
-        l1_level, l1_badge = "poor", "長命斜留意"
+        l1_level, l1_badge = "poor", "長命斜／多梯級" if is_3dpn else "長命斜留意"
     elif walk_min > 15:
         l1_level, l1_badge = "poor", "遠離港鐵"
     else:
         l1_level, l1_badge = "mid", "一般步程"
 
-    pain_txt = (
-        f"全平路（最多爬升 {climb_m:.0f}m）" if (climb_m is not None and climb_m <= 8)
-        else (f"要爬約 {floors_eq} 層樓高嘅斜路（總爬升 {climb_m:.0f}m，坡度估算約 {elev_prof['max_grade_pct']}%）" if climb_m is not None else "坡度數據未有提供")
-    )
-    l1_headline = f"往{mtr['name_tc']}站步行約 {walk_min} 分鐘（{mtr['walk_m']}m），{pain_txt}。"
+    if is_3dpn:
+        if elev_prof["terrain_level"] == "good":
+            mech_note = "（站內／商場有扶手電梯或升降機代勞）" if (esc_n + lift_n) > 0 else ""
+            pain_txt = f"室外基本全平路（步行爬升 {climb_m:.0f}m，0 段樓梯，有蓋約 {cov_pct}%）{mech_note}"
+        elif elev_prof["terrain_level"] == "mid":
+            pain_txt = f"室外爬升約 {climb_m:.0f}m，途經 {stairs_n} 段樓梯（有蓋約 {cov_pct}%）"
+        else:
+            pain_txt = f"室外爬升約 {climb_m:.0f}m（≈{floors_eq} 層樓），途經 {stairs_n} 段樓梯（有蓋約 {cov_pct}%）"
+        l1_headline = f"往{mtr['name_tc']}站 3D 實行路線約 {walk_min} 分鐘（{mtr['walk_m']}m），{pain_txt}。"
+        bf_txt = (
+            f"無障礙路線：{bf_info['walk_m']}m（約 {bf_info['walk_min']} 分鐘，繞路 +{bf_info['detour_m']}m）。"
+            if bf_info.get("available")
+            else "官方 3D 網絡暫未見全段無障礙路徑。"
+        )
+        hl_txt = f"經 {' → '.join(elev_prof['route_highlights'])}。" if elev_prof.get("route_highlights") else ""
+    else:
+        pain_txt = (
+            f"全平路（最多爬升 {climb_m:.0f}m）" if (climb_m is not None and climb_m <= 8)
+            else (f"要爬約 {floors_eq} 層樓高嘅斜路（總爬升 {climb_m:.0f}m，坡度估算約 {elev_prof['max_grade_pct']}%）" if climb_m is not None else "坡度數據未有提供")
+        )
+        l1_headline = f"往{mtr['name_tc']}站步行約 {walk_min} 分鐘（{mtr['walk_m']}m），{pain_txt}。"
+        bf_txt = "3D 行人網絡未覆蓋此點，回退至 LiDAR 裸地直線估算（未計天橋／扶手電梯）。"
+        hl_txt = ""
+
     cen_txt = (
         f"返中環每日來回 {cen_ann['daily_roundtrip_min']} 分鐘，一年約 {cen_ann['annual_hours']} 小時（≈ {cen_ann['annual_days']} 日）"
         + (f"，港鐵八達通年費估算約 HK${cen_ann['annual_fare_hkd']:,}。" if cen_ann["annual_fare_hkd"] else "。")
         if cen_ann else ""
     )
     l1_exp = (
-        f"{cen_txt} 320m 內有 {bus_gmb['bus_total']} 條巴士"
+        f"{cen_txt} {hl_txt} {bf_txt} 320m 內有 {bus_gmb['bus_total']} 條巴士"
         + (f"（{', '.join(bus_gmb['bus_routes'][:5])} 等）" if bus_gmb["bus_routes"] else "")
         + f"及 {bus_gmb['gmb_total']} 條小巴。"
         + (f" 800m 內有 {carparks['count_800m']} 個公眾停車場（{carparks['ev_count_800m']} 個設 EV 充電）。" if carparks["available"] else "")
-        + " 步行路線與坡度基於 LiDAR 裸地直線估算，未計天橋／扶手電梯。"
     )
     cp_nearest = carparks["items"][0] if carparks.get("items") else None
     layer_traffic = {
-        "id": "traffic", "group": "daily", "title_tc": "交通層（含行路痛苦指數）",
+        "id": "traffic", "group": "daily", "title_tc": "交通層（含 3D 行路痛苦指數）",
         "level": l1_level, "badge_tc": l1_badge, "headline_tc": l1_headline, "explanation_tc": l1_exp,
+        "basis_tc": WALK_BASIS_TC,
         "is_estimate": True, "nearest_mtr": nearest_mtrs, "elevation_profile": elev_prof,
         "commute_annual": commute_annual, "bus_gmb": bus_gmb, "carparks": carparks,
         "metrics": [
-            {"label": "最近港鐵／爬升*", "value": f"{mtr['name_tc']} {walk_min}分 · {climb_m:.0f}m" if climb_m is not None else f"{mtr['name_tc']} {walk_min}分"},
+            {"label": "最近港鐵／3D步程", "value": f"{mtr['name_tc']} {walk_min}分（{mtr['walk_m']}m）"},
+            {"label": "有蓋比例／室外爬升" if is_3dpn else "室外爬升 (LiDAR*)", "value": f"有蓋 {cov_pct}% · {climb_m:.0f}m" if is_3dpn else (f"{climb_m:.0f}m" if climb_m is not None else "未有提供")},
+            {"label": "樓梯／扶手梯／🛗" if is_3dpn else "巴士／小巴 / 機場", "value": f"{stairs_n}梯 · {esc_n}扶 · {lift_n}🛗" if is_3dpn else f"{bus_gmb['bus_total']}/{bus_gmb['gmb_total']} 條 · {air_min or '--'}分"},
             {"label": "返中環年時間／車費*", "value": f"{cen_ann['annual_hours']}h ({cen_ann['annual_days']}日) / ${cen_ann['annual_fare_hkd']:,}" if cen_ann and cen_ann["annual_fare_hkd"] else "未有提供"},
-            {"label": "巴士／小巴 / 去機場", "value": f"{bus_gmb['bus_total']}/{bus_gmb['gmb_total']} 條 · {air_min or '--'}分"},
-            {"label": "公眾停車場／EV (800m)", "value": f"{carparks['count_800m']} 個 ({carparks['ev_count_800m']} EV)" if carparks["available"] else "未有提供"},
         ],
         "extra_note": f"最近停車場：{cp_nearest['name']} ({cp_nearest['dist_m']}m" + (f" · 空位 {cp_nearest['vacancy']}" if cp_nearest["vacancy"] is not None else "") + ")" if cp_nearest else "",
     }
@@ -1605,8 +1962,18 @@ def build_report(
         red_flags.append({"tone": "high", "title": "高水浸風險地段", "text": l6_headline})
     elif route_cutoff_risk:
         red_flags.append({"tone": "mid", "title": "黑雨出入斷路風險", "text": f"屋苑本身未必直接浸，但往{mtr['name_tc']}站沿路模擬積水最高 {route_max_pluv:.2f}m 或近黑點。"})
-    if climb_m is not None and climb_m > 20:
-        red_flags.append({"tone": "mid", "title": f"行去港鐵要爬長命斜（≈{floors_eq} 層樓）", "text": f"LiDAR 估算最大爬升 {climb_m:.0f}m，長者或推 BB 車務必實地試行。"})
+    if elev_prof["terrain_level"] == "poor":
+        rf_src = "地政總署 3D 行人網絡" if is_3dpn else "LiDAR 估算"
+        rf_detail = (
+            f"{rf_src}：室外爬升 {climb_m:.0f}m，途經 {stairs_n} 段樓梯，長者或推 BB 車務必實地試行。"
+            if is_3dpn
+            else f"{rf_src}最大爬升 {climb_m:.0f}m，長者或推 BB 車務必實地試行。"
+        )
+        rf_title = (
+            f"行去港鐵要爬坡／多段樓梯（{stairs_n} 段）" if (is_3dpn and (stairs_n or 0) >= 3)
+            else f"行去港鐵要爬長命斜（≈{floors_eq} 層樓）"
+        )
+        red_flags.append({"tone": "mid", "title": rf_title, "text": rf_detail})
     if slopes50.get("available") and (slopes50.get("private_count") or 0) > 0:
         red_flags.append({"tone": "mid", "title": f"50m 內疑有 {slopes50['private_count']} 個私人維修斜坡", "text": "有機會涉及業主攤分斜坡維修費（坡費），簽約前必查大廈公契。"})
     if has_ozp_risk:
@@ -1651,9 +2018,14 @@ def build_report(
     # ============================================================
     # Feature L: 十年後嘅你 (Product Soul)
     # ============================================================
+    walk_ty = (
+        f"「室外爬升 {climb_m:.0f}m／{stairs_n} 段樓梯」到時仲輕鬆唔輕鬆？"
+        if (is_3dpn and elev_prof["terrain_level"] != "good")
+        else (f"「{climb_m:.0f}m 斜路」到時仲輕鬆唔輕鬆？" if (climb_m and climb_m > 10) else "平路／扶手電梯優勢可能會越嚟越值錢。")
+    )
     ten_years_tc = (
         f"試想像十年後：屋企長輩行路可能慢咗，今日由{mtr['name_tc']}站行返嚟嘅"
-        + (f"「{climb_m:.0f}m 斜路」到時仲輕鬆唔輕鬆？" if (climb_m and climb_m > 10) else "平路優勢可能會越嚟越值錢。")
+        + walk_ty
         + f" 小朋友長大後，{sec['code'] if sec else '本區'}中學校網同去{h1['name_tc']}嘅 {h1['drive_min']} 分鐘車程仲啱唔啱用？"
         + (f" 如果你呢十年都要返中環，每日多或少十分鐘，十年累積就係幾十日人生。" if cen_ann else "")
         + " 買樓唔係買今日睇樓嗰 15 分鐘，而係買未來十幾年每日嘅體感。"
@@ -1694,6 +2066,8 @@ def build_report(
             "flood_preview_rp200": f"/api/flood_preview.png?lat={lat:.5f}&lng={lng:.5f}&rp=rp200",
             "flood_preview_rp50": f"/api/flood_preview.png?lat={lat:.5f}&lng={lng:.5f}&rp=rp50",
             "nearest_mtr": mtr,
+            "ped_route_coords": elev_prof.get("route_coords", []),
+            "ped_route_source": elev_prof.get("source", "lidar_fallback"),
             "nearest_hospital": h1,
             "hotspots": near_hotspots[:4],
             "coastal_areas": near_coastal[:3],
@@ -1708,6 +2082,7 @@ def build_report(
             },
         },
         "sources": [
+            "地政總署 3D 行人網絡路線搜尋 API (CSDI 3D Pedestrian Network / Walkin' HK PedRoute)",
             "地政總署 5m/35m LiDAR DTM (Whole_HK_DTM_5m) 及地理資訊地圖 API",
             "城規會法定分區計劃大綱圖 (TPB OZP_PLAN_CSDI) 公開 GIS",
             "土木工程拓展署 (CEDD) 已登記人造斜坡名單 (50m 範圍，CSDI)",

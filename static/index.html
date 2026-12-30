@@ -166,6 +166,7 @@
           <span><i class="dot dot-red"></i>暴雨 &gt;0.6m</span>
           <span><i class="dot dot-ozp-green"></i>OZP 綠化/休憩</span>
           <span><i class="dot dot-ozp-dev"></i>OZP GIC/CDA 留意區</span>
+          <span><i class="dot dot-route"></i>3D 步行路線</span>
           <span><i class="dot dot-park"></i>停車場/EV</span>
           <span><i class="dot dot-lib"></i>圖書館/體育館</span>
           <span><i class="dot dot-med"></i>診所/醫院</span>
@@ -184,17 +185,19 @@
           </div>
           <div class="hub-tabs" id="hubTabs"></div>
           <div class="annual-hero" id="annualHero"></div>
-          <p class="muted" style="margin: 8px 0 0; font-size: 11.5px;">車費取自港鐵官方八達通成人票價；步行時間按直線距離 × 1.25 估算（未計等燈／轉線排隊）。</p>
+          <p class="muted" style="margin: 8px 0 0; font-size: 11.5px;">車費取自港鐵官方八達通成人票價；步行時間優先採用地政總署 3D 行人網絡實測步程（未計等燈／轉線排隊）。</p>
         </div>
 
         <div class="card terrain-card">
           <div class="card-head-row">
             <div>
-              <h3>🥾 真實行路痛苦指數（LiDAR 高度剖面）</h3>
+              <h3>🥾 真實行路痛苦指數（3D 行人網絡 · Walkin' HK）</h3>
               <p id="terrainSub" class="card-sub">--</p>
             </div>
           </div>
           <div id="elevationChartWrap" class="elevation-chart-wrap"></div>
+          <div id="walkBadgesRow" class="walk-badges-row"></div>
+          <div id="walkRouteNote" class="walk-route-note"></div>
           <div id="painVerdictBar" class="pain-verdict-bar"></div>
         </div>
       </section>

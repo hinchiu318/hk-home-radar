@@ -19,6 +19,9 @@ const FLOOD_MAP_BASIS_TC =
   "水浸圖層基準：地政總署 35m LiDAR DTM 沿岸風暴潮連通門檻（對照 50／200 年一遇參考潮位）＋ hk-flood-3d Bates (2010) 2D 暴雨模擬（渠務署 SDM 4 區 200／50 年 1 小時雨量、現況 MHHW 尾水，並非個別樓宇認證）。";
 const AE_BASIS_TC =
   "醫療數據基準：醫管局公開 API（aedwtdata2-tc.json，約每 15 分鐘更新）第 3 及 4–5 類輪候中位數；車程由醫院官方座標按直線 × 1.32 道路系數估算（過海加 12 分鐘緩衝），只作一般參考，緊急情況請致電 999。";
+const WALK_BASIS_TC =
+  "地政總署 3D 行人網絡路線搜尋 API (CSDI 3D Pedestrian Network / Walkin' HK)：採用建議路線（travelMode=3，優先有蓋商場／天橋／扶手電梯）及無障礙路線（travelMode=2，升降機／斜道），並扣除機械扶手電梯與升降機垂直高度以計算真實室外爬升；偏遠離島無 3D 網覆蓋時自動回退至 LiDAR 裸地估算。";
+const CSDI_PED_ROUTE_URL = "https://mapapi.hkmapservice.gov.hk/PedRoute/NAServer/route/solve";
 
 const GOV_PREFIXES = [
   "HYD", "CEDD", "ASD", "DSD", "WSD", "HD", "LCSD", "AFCD", "EMSD",
@@ -632,6 +635,242 @@ async function fetchCarparks(lat, lng) {
 }
 
 const osmMem = new Map();
+const pedMem = new Map();
+const COVERED_KWS = [
+  "商場", "中心", "天橋", "行人隧道", "隧道", "大堂", "出口", "夾層",
+  "走廊", "二樓", "一樓", "三樓", "四樓", "地庫", "平台", "車站",
+  "鐵路站", "廣場", "有蓋", "站",
+];
+
+async function queryPedRouteRaw(lat1, lng1, lat2, lng2, mode = "3") {
+  const stops = JSON.stringify({
+    features: [
+      { attributes: { Name: "Origin" }, geometry: { spatialReference: { latestWkid: 4326 }, x: lng1, y: lat1 } },
+      { attributes: { Name: "MTR" }, geometry: { spatialReference: { latestWkid: 4326 }, x: lng2, y: lat2 } },
+    ],
+  });
+  const params = new URLSearchParams({
+    stops,
+    travelMode: mode,
+    directionsLanguage: "zh-HK",
+    outSR: "4326",
+    f: "json",
+    returnZ: "true",
+    returnDirections: "true",
+    directionStyleName: "NA Campus",
+  });
+  try {
+    const opts = (typeof AbortSignal !== "undefined" && AbortSignal.timeout) ? { signal: AbortSignal.timeout(6500) } : {};
+    const r = await fetch(`${CSDI_PED_ROUTE_URL}?${params.toString()}`, opts);
+    if (!r.ok) return null;
+    const data = await r.json();
+    if (data?.error || !data?.routes?.features?.length) return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+function isStepCovered(text, isMech) {
+  if (isMech) return true;
+  const cleaned = String(text || "").replaceAll("巴士站", "");
+  return COVERED_KWS.some((k) => cleaned.includes(k));
+}
+
+function parsePedRoute(data, travelMode) {
+  try {
+    const rf = data.routes.features[0];
+    const paths = rf.geometry?.paths?.[0];
+    if (!Array.isArray(paths) || paths.length < 2) return null;
+    const totalLen = Number(rf.attributes?.Total_Length ?? paths[paths.length - 1][3] ?? 0);
+    if (!(totalLen > 0)) return null;
+    const dirObj = data.directions?.[0] || {};
+    const summary = dirObj.summary || {};
+    const totalTime = Number(summary.totalTime ?? totalLen / 60);
+    const dirFeats = dirObj.features || [];
+
+    const steps = [];
+    let cum = 0, escCount = 0, liftCount = 0, stairsCount = 0, coveredLen = 0;
+    const highlights = [], seenHl = new Set();
+    for (const df of dirFeats) {
+      const a = df.attributes || {};
+      const segLen = Number(a.length || 0);
+      const text = String(a.text || "").trim();
+      const isEsc = text.includes("自動扶梯") || text.includes("扶手電梯");
+      const isLift = text.includes("搭乘電梯") || text.includes("升降機");
+      const isStairs = text.includes("走樓梯") || text.includes("樓梯");
+      const isMech = isEsc || isLift;
+      const isCov = isStepCovered(text, isMech);
+      if (isEsc) escCount++;
+      if (isLift) liftCount++;
+      if (isStairs) stairsCount++;
+      if (isCov && segLen > 0) coveredLen += segLen;
+      steps.push({ s0: cum, s1: cum + segLen, segLen, isMech, isCov });
+      cum += segLen;
+      if (highlights.length < 4 && text.includes("沿")) {
+        const m = text.match(/沿\s*([^\s，。]+?)(?:\s*朝|\s*行走|\s*$)/);
+        if (m) {
+          const hl = m[1].replace(/(過路處|車輛出入口)$/, "").replace(/[\s\u3000]+/g, "");
+          if (hl && !seenHl.has(hl) && !["並直行", "右邊", "左邊", "前方", "繼續"].some((b) => hl.includes(b))) { seenHl.add(hl); highlights.push(hl); }
+        }
+      }
+    }
+
+    const flagsAt = (mv) => {
+      for (const st of steps) {
+        if (st.segLen > 0 && mv >= st.s0 && mv <= st.s1 + 0.05) return [st.isMech, st.isCov];
+      }
+      return [false, false];
+    };
+
+    let mechVert = 0;
+    const spans = [];
+    let curSpan = [];
+    const outdoorPts = [];
+    const vFlags = [];
+
+    for (let i = 0; i < paths.length; i++) {
+      const pt = paths[i];
+      const lngP = Number(pt[0]), latP = Number(pt[1]);
+      const zP = Number(pt[2] ?? 0), mP = Number(pt[3] ?? 0);
+      let isM = false, isC = false;
+      if (i === 0) {
+        [isM, isC] = flagsAt(0.01);
+      } else {
+        const prev = paths[i - 1];
+        const prevM = Number(prev[3] ?? 0), prevZ = Number(prev[2] ?? zP);
+        [isM, isC] = flagsAt(0.5 * (prevM + mP));
+        if (isM) {
+          mechVert += Math.abs(zP - prevZ);
+          if (curSpan.length) { spans.push(curSpan); curSpan = []; }
+        } else {
+          if (!curSpan.length) curSpan.push([prevM, prevZ]);
+          curSpan.push([mP, zP]);
+        }
+      }
+      vFlags.push([mP, zP, isM, isC]);
+      if (!isC) outdoorPts.push([latP, lngP]);
+    }
+    if (curSpan.length) spans.push(curSpan);
+
+    let outUp = 0, outDown = 0, maxGrade = 0;
+    for (const sp of spans) {
+      if (sp.length < 2) continue;
+      const rs = [sp[0]];
+      for (let i = 1; i < sp.length - 1; i++) {
+        if (sp[i][0] - rs[rs.length - 1][0] >= 8) rs.push(sp[i]);
+      }
+      const last = sp[sp.length - 1];
+      if (rs[rs.length - 1] !== last) rs.push(last);
+      for (let j = 1; j < rs.length; j++) {
+        const ds = rs[j][0] - rs[j - 1][0], dz = rs[j][1] - rs[j - 1][1];
+        if (dz > 0.35) outUp += dz;
+        else if (dz < -0.35) outDown += Math.abs(dz);
+        if (ds >= 6) maxGrade = Math.max(maxGrade, (Math.abs(dz) / ds) * 100);
+      }
+    }
+
+    const outdoorClimb = +Math.max(outUp, outDown).toFixed(1);
+    const coveredPct = Math.min(100, Math.round((coveredLen / Math.max(1, totalLen)) * 100));
+
+    const nPts = paths.length;
+    const stepRc = Math.max(1, Math.ceil(nPts / 88));
+    const routeCoords = [];
+    for (let i = 0; i < nPts; i += stepRc) routeCoords.push([+Number(paths[i][1]).toFixed(6), +Number(paths[i][0]).toFixed(6)]);
+    const lastLl = [+Number(paths[nPts - 1][1]).toFixed(6), +Number(paths[nPts - 1][0]).toFixed(6)];
+    const prevLl = routeCoords[routeCoords.length - 1];
+    if (prevLl[0] !== lastLl[0] || prevLl[1] !== lastLl[1]) routeCoords.push(lastLl);
+
+    const keepIdx = new Set([0, nPts - 1]);
+    for (let i = 1; i < nPts; i++) {
+      if (vFlags[i][2] !== vFlags[i - 1][2]) { keepIdx.add(i - 1); keepIdx.add(i); }
+    }
+    const stepPf = Math.max(1, Math.ceil(nPts / 30));
+    for (let i = 0; i < nPts; i += stepPf) {
+      if (keepIdx.size >= 36) break;
+      keepIdx.add(i);
+    }
+    const profile = [...keepIdx].sort((a, b) => a - b).map((i) => ({
+      dist_m: Math.round(vFlags[i][0]),
+      mpd: +vFlags[i][1].toFixed(1),
+      mech: vFlags[i][2],
+      covered: vFlags[i][3],
+    }));
+
+    let terrainLevel = "poor", terrainLabel = "長命斜／多段樓梯";
+    if (outdoorClimb <= 8 && stairsCount === 0) {
+      terrainLevel = "good";
+      terrainLabel = mechVert >= 5 ? "平路／機械代勞易行" : "全平路／極輕微起伏";
+    } else if (outdoorClimb <= 20 && stairsCount <= 2) {
+      terrainLevel = "mid";
+      terrainLabel = "緩斜／少許梯級";
+    }
+
+    return {
+      source: "csdi_3dpn",
+      travel_mode: travelMode,
+      walk_m: Math.round(totalLen),
+      walk_min: Math.max(1, Math.round(totalTime)),
+      origin_mpd: +Number(paths[0][2]).toFixed(1),
+      dest_mpd: +Number(paths[nPts - 1][2]).toFixed(1),
+      net_diff_m: +(Number(paths[0][2]) - Number(paths[nPts - 1][2])).toFixed(1),
+      climb_to_mtr_m: +outUp.toFixed(1),
+      climb_home_m: +outDown.toFixed(1),
+      max_climb_m: outdoorClimb,
+      mech_vert_m: +mechVert.toFixed(1),
+      max_grade_pct: +Math.min(35, maxGrade).toFixed(1),
+      stairs_count: stairsCount,
+      escalator_count: escCount,
+      lift_count: liftCount,
+      covered_pct: coveredPct,
+      route_highlights: highlights,
+      profile,
+      route_coords: routeCoords,
+      outdoor_points: outdoorPts,
+      terrain_label_tc: terrainLabel,
+      terrain_level: terrainLevel,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function fetchPedRoute(lat1, lng1, lat2, lng2) {
+  const key = `${lat1.toFixed(4)},${lng1.toFixed(4)}->${lat2.toFixed(4)},${lng2.toFixed(4)}`;
+  const hit = pedMem.get(key);
+  if (hit && Date.now() - hit.ts < 1800000) return hit.data;
+
+  let [recRaw, bfRaw] = await Promise.all([
+    queryPedRouteRaw(lat1, lng1, lat2, lng2, "3"),
+    queryPedRouteRaw(lat1, lng1, lat2, lng2, "2"),
+  ]);
+  let primaryMode = "3";
+  if (!recRaw) {
+    recRaw = await queryPedRouteRaw(lat1, lng1, lat2, lng2, "1");
+    primaryMode = "1";
+  }
+  const parsed = recRaw ? parsePedRoute(recRaw, primaryMode) : null;
+  if (parsed) {
+    let bfInfo = { available: false, walk_m: null, walk_min: null, detour_m: null };
+    if (bfRaw) {
+      const bfRf = bfRaw.routes?.features?.[0];
+      const bfLen = Number(bfRf?.attributes?.Total_Length || 0);
+      const bfTime = Number(bfRaw.directions?.[0]?.summary?.totalTime ?? bfLen / 60);
+      if (bfLen > 0) {
+        bfInfo = {
+          available: true,
+          walk_m: Math.round(bfLen),
+          walk_min: Math.max(1, Math.round(bfTime)),
+          detour_m: Math.max(0, Math.round(bfLen - parsed.walk_m)),
+        };
+      }
+    }
+    parsed.barrier_free = bfInfo;
+  }
+  if (pedMem.size > 128) pedMem.clear();
+  pedMem.set(key, { ts: Date.now(), data: parsed });
+  return parsed;
+}
 async function fetchOsm(lat, lng) {
   const key = `${lat.toFixed(3)},${lng.toFixed(3)}`;
   const cached = osmMem.get(key);
@@ -728,7 +967,11 @@ export async function clientSearchAddresses(q) {
 
 export async function clientBuildReport(lat, lng, name, sub) {
   const assets = await ensureAssets();
-  const [poa, ha, carparks, slopes50, ozp, osm] = await Promise.all([
+  const nearestMtrs = findNearestMtr(lat, lng), mtr = { ...nearestMtrs[0] };
+  nearestMtrs[0] = mtr;
+
+  const [pedRoute, poa, ha, carparks, slopes50, ozp, osm] = await Promise.all([
+    fetchPedRoute(lat, lng, mtr.lat, mtr.lng),
     fetchPoa(lat, lng), fetchHa(), fetchCarparks(lat, lng), fetchSlopes50(lat, lng), fetchOzpNearby(lat, lng), fetchOsm(lat, lng),
   ]);
 
@@ -742,33 +985,55 @@ export async function clientBuildReport(lat, lng, name, sub) {
   const lvl2050 = +(assets.climate?.projections?.["2050"]?.["SSP2-4.5"]?.median?.levels?.["50"]?.[tgKey] ?? pres50 + 0.25);
   const lvl2100 = +(assets.climate?.projections?.["2100"]?.["SSP5-8.5"]?.median?.levels?.["50"]?.[tgKey] ?? pres50 + 0.9);
 
-  const nearestMtrs = findNearestMtr(lat, lng), mtr = nearestMtrs[0];
-  // Elevation profile (25 samples)
-  const rawE = [], pts = [];
-  for (let i = 0; i < 25; i++) {
-    const t = i / 24;
-    const s = sampleLidar(assets.lidar, lat + (mtr.lat - lat) * t, lng + (mtr.lng - lng) * t);
-    if (s.elev_mpd != null) { rawE.push(s.elev_mpd); pts.push({ dist_m: Math.round(mtr.walk_m * t), mpd: s.elev_mpd }); }
-  }
-  let elevProf = { origin_mpd: null, dest_mpd: null, max_climb_m: null, max_grade_pct: null, profile: [], terrain_label_tc: "公開數據未有提供", terrain_level: "mid" };
-  if (rawE.length >= 2) {
-    const sm = rawE.map((_, i) => { const lo = Math.max(0, i - 1), hi = Math.min(rawE.length, i + 2); return rawE.slice(lo, hi).reduce((a, b) => a + b, 0) / (hi - lo); });
-    let cTo = 0, cHome = 0, mg = 0; const seg = Math.max(12, mtr.walk_m / Math.max(1, sm.length - 1));
-    for (let i = 1; i < sm.length; i++) { const df = sm[i] - sm[i - 1]; if (df > 0.6) cTo += df; else if (df < -0.6) cHome += Math.abs(df); mg = Math.max(mg, (Math.abs(df) / seg) * 100); }
-    const wc = +Math.max(cTo, cHome).toFixed(1);
-    const [tl, lv] = wc <= 8 ? ["全平路／極輕微起伏", "good"] : (wc <= 22 ? ["緩斜／間中上落斜", "mid"] : ["長命斜／明顯爬升", "poor"]);
-    elevProf = { origin_mpd: rawE[0], dest_mpd: rawE[rawE.length - 1], max_climb_m: wc, max_grade_pct: +Math.min(35, mg).toFixed(1), profile: sm.map((v, i) => ({ dist_m: pts[i].dist_m, mpd: +v.toFixed(1) })), terrain_label_tc: tl, terrain_level: lv };
-  }
-
-  let routeMaxPluv = 0;
-  if (assets.rp200) {
+  let elevProf, routeMaxPluv = 0;
+  if (pedRoute) {
+    elevProf = { ...pedRoute };
+    const outdoorPts = elevProf.outdoor_points || [];
+    delete elevProf.outdoor_points;
+    mtr.walk_m = elevProf.walk_m;
+    mtr.walk_min = elevProf.walk_min;
+    mtr.walk_source = "csdi_3dpn";
+    if (assets.rp200 && outdoorPts.length) {
+      for (const [plat, plng] of outdoorPts) {
+        const [x, y] = llToXy(plat, plng, assets.rp200);
+        const v = assets.rp200.data[(y * assets.rp200.width + x) * 4] / 50;
+        if (v > routeMaxPluv) routeMaxPluv = v;
+      }
+      routeMaxPluv = routeMaxPluv >= 0.15 ? +routeMaxPluv.toFixed(2) : 0;
+    }
+  } else {
+    // Fallback to LiDAR straight-line elevation profile
+    const rawE = [], pts = [];
     for (let i = 0; i < 25; i++) {
-      const t = i / 24, [x, y] = llToXy(lat + (mtr.lat - lat) * t, lng + (mtr.lng - lng) * t, assets.rp200);
-      const v = assets.rp200.data[(y * assets.rp200.width + x) * 4] / 50;
-      if (v > routeMaxPluv) routeMaxPluv = v;
+      const t = i / 24;
+      const s = sampleLidar(assets.lidar, lat + (mtr.lat - lat) * t, lng + (mtr.lng - lng) * t);
+      if (s.elev_mpd != null) { rawE.push(s.elev_mpd); pts.push({ dist_m: Math.round(mtr.walk_m * t), mpd: s.elev_mpd }); }
+    }
+    elevProf = {
+      source: "lidar_fallback", travel_mode: null, walk_m: mtr.walk_m, walk_min: mtr.walk_min,
+      origin_mpd: null, dest_mpd: null, max_climb_m: null, mech_vert_m: 0, max_grade_pct: null,
+      stairs_count: null, escalator_count: null, lift_count: null, covered_pct: null,
+      barrier_free: { available: null, walk_m: null, walk_min: null, detour_m: null },
+      route_highlights: [], route_coords: [], profile: [], terrain_label_tc: "公開數據未有提供", terrain_level: "mid",
+    };
+    if (rawE.length >= 2) {
+      const sm = rawE.map((_, i) => { const lo = Math.max(0, i - 1), hi = Math.min(rawE.length, i + 2); return rawE.slice(lo, hi).reduce((a, b) => a + b, 0) / (hi - lo); });
+      let cTo = 0, cHome = 0, mg = 0; const seg = Math.max(12, mtr.walk_m / Math.max(1, sm.length - 1));
+      for (let i = 1; i < sm.length; i++) { const df = sm[i] - sm[i - 1]; if (df > 0.6) cTo += df; else if (df < -0.6) cHome += Math.abs(df); mg = Math.max(mg, (Math.abs(df) / seg) * 100); }
+      const wc = +Math.max(cTo, cHome).toFixed(1);
+      const [tl, lv] = wc <= 8 ? ["全平路／極輕微起伏", "good"] : (wc <= 22 ? ["緩斜／間中上落斜", "mid"] : ["長命斜／明顯爬升", "poor"]);
+      Object.assign(elevProf, { origin_mpd: rawE[0], dest_mpd: rawE[rawE.length - 1], max_climb_m: wc, max_grade_pct: +Math.min(35, mg).toFixed(1), profile: sm.map((v, i) => ({ dist_m: pts[i].dist_m, mpd: +v.toFixed(1) })), terrain_label_tc: tl, terrain_level: lv });
+    }
+    mtr.walk_source = "lidar_fallback";
+    if (assets.rp200) {
+      for (let i = 0; i < 25; i++) {
+        const t = i / 24, [x, y] = llToXy(lat + (mtr.lat - lat) * t, lng + (mtr.lng - lng) * t, assets.rp200);
+        const v = assets.rp200.data[(y * assets.rp200.width + x) * 4] / 50;
+        if (v > routeMaxPluv) routeMaxPluv = v;
+      }
+      routeMaxPluv = routeMaxPluv >= 0.15 ? +routeMaxPluv.toFixed(2) : 0;
     }
   }
-  routeMaxPluv = routeMaxPluv >= 0.15 ? +routeMaxPluv.toFixed(2) : 0;
 
   // Commute annual cost
   const commuteAnnual = [];
@@ -789,22 +1054,44 @@ export async function clientBuildReport(lat, lng, name, sub) {
   const nearPr = assets.projects.map((p) => ({ ...p, dist_m: Math.round(haversineM(lat, lng, +p.lat, +p.lng)) })).filter((x) => x.dist_m <= Math.max(1800, x.radius_m || 1500)).sort((a, b) => a.dist_m - b.dist_m);
 
   // Build 8 layers
+  const is3dpn = elevProf.source === "csdi_3dpn";
   const climb = elevProf.max_climb_m, flEq = climb != null ? Math.round(climb / 3) : null;
+  const stairsN = elevProf.stairs_count, escN = elevProf.escalator_count || 0, liftN = elevProf.lift_count || 0;
+  const covPct = elevProf.covered_pct, bfInfo = elevProf.barrier_free || {};
   const l1Lv = (mtr.walk_min <= 8 && elevProf.terrain_level === "good") ? "good" : (elevProf.terrain_level === "poor" || mtr.walk_min > 15 ? "poor" : "mid");
-  const l1Bg = (mtr.walk_min <= 8 && elevProf.terrain_level === "good") ? "平路易行" : (elevProf.terrain_level === "poor" ? "長命斜留意" : (mtr.walk_min > 15 ? "遠離港鐵" : "一般步程"));
-  const painTxt = climb == null ? "坡度未有提供" : (climb <= 8 ? `全平路（最多爬升 ${climb.toFixed(0)}m）` : `要爬約 ${flEq} 層樓高嘅斜路（總爬升 ${climb.toFixed(0)}m）`);
+  const l1Bg = (mtr.walk_min <= 8 && elevProf.terrain_level === "good") ? "平路易行" : (elevProf.terrain_level === "poor" ? (is3dpn ? "長命斜／多梯級" : "長命斜留意") : (mtr.walk_min > 15 ? "遠離港鐵" : "一般步程"));
+
+  let painTxt, l1Headline, bfTxt = "", hlTxt = "";
+  if (is3dpn) {
+    if (elevProf.terrain_level === "good") {
+      painTxt = `室外基本全平路（步行爬升 ${climb.toFixed(0)}m，0 段樓梯，有蓋約 ${covPct}%）${escN + liftN > 0 ? "（商場／站內有扶手電梯或升降機代勞）" : ""}`;
+    } else if (elevProf.terrain_level === "mid") {
+      painTxt = `室外爬升約 ${climb.toFixed(0)}m，途經 ${stairsN} 段樓梯（有蓋約 ${covPct}%）`;
+    } else {
+      painTxt = `室外爬升約 ${climb.toFixed(0)}m（≈${flEq} 層樓），途經 ${stairsN} 段樓梯（有蓋約 ${covPct}%）`;
+    }
+    l1Headline = `往${mtr.name_tc}站 3D 實行路線約 ${mtr.walk_min} 分鐘（${mtr.walk_m}m），${painTxt}。`;
+    bfTxt = bfInfo.available ? `無障礙路線：${bfInfo.walk_m}m（約 ${bfInfo.walk_min} 分鐘，繞路 +${bfInfo.detour_m}m）。` : "官方 3D 網絡暫未見全段無障礙路徑。";
+    hlTxt = elevProf.route_highlights?.length ? `經 ${elevProf.route_highlights.join(" → ")}。` : "";
+  } else {
+    painTxt = climb == null ? "坡度未有提供" : (climb <= 8 ? `全平路（最多爬升 ${climb.toFixed(0)}m）` : `要爬約 ${flEq} 層樓高嘅斜路（總爬升 ${climb.toFixed(0)}m）`);
+    l1Headline = `往${mtr.name_tc}站步行約 ${mtr.walk_min} 分鐘（${mtr.walk_m}m），${painTxt}。`;
+    bfTxt = "3D 行人網絡未覆蓋此點，回退至 LiDAR 裸地直線估算（未計天橋／扶手電梯）。";
+  }
+
   const busCnt = osm.available ? osm.counts.bus_stops_300m : null;
   const cp0 = carparks.items[0];
   const layerTraffic = {
-    id: "traffic", group: "daily", title_tc: "交通層（含行路痛苦指數）", level: l1Lv, badge_tc: l1Bg,
-    headline_tc: `往${mtr.name_tc}站步行約 ${mtr.walk_min} 分鐘（${mtr.walk_m}m），${painTxt}。`,
-    explanation_tc: `${cenAnn ? `返中環每日來回 ${cenAnn.daily_roundtrip_min} 分鐘，一年約 ${cenAnn.annual_hours} 小時（≈ ${cenAnn.annual_days} 日）${cenAnn.annual_fare_hkd ? `，港鐵八達通年費估算約 HK$${cenAnn.annual_fare_hkd.toLocaleString()}。` : "。"}` : ""}${busCnt != null ? ` 300m 內有 ${busCnt} 個巴士站（OSM 估算）。` : ""}${carparks.available ? ` 800m 內有 ${carparks.count_800m} 個公眾停車場（${carparks.ev_count_800m} 個設 EV 充電）。` : ""}`,
+    id: "traffic", group: "daily", title_tc: "交通層（含 3D 行路痛苦指數）", level: l1Lv, badge_tc: l1Bg,
+    headline_tc: l1Headline,
+    explanation_tc: `${cenAnn ? `返中環每日來回 ${cenAnn.daily_roundtrip_min} 分鐘，一年約 ${cenAnn.annual_hours} 小時（≈ ${cenAnn.annual_days} 日）${cenAnn.annual_fare_hkd ? `，港鐵八達通年費估算約 HK$${cenAnn.annual_fare_hkd.toLocaleString()}。` : "。"}` : ""} ${hlTxt} ${bfTxt}${busCnt != null ? ` 300m 內有 ${busCnt} 個巴士站（OSM 估算）。` : ""}${carparks.available ? ` 800m 內有 ${carparks.count_800m} 個公眾停車場（${carparks.ev_count_800m} 個設 EV 充電）。` : ""}`,
+    basis_tc: WALK_BASIS_TC,
     is_estimate: true, nearest_mtr: nearestMtrs, elevation_profile: elevProf, commute_annual: commuteAnnual, carparks,
     metrics: [
-      { label: "最近港鐵／爬升*", value: `${mtr.name_tc} ${mtr.walk_min}分 · ${climb != null ? climb.toFixed(0) + "m" : "--"}` },
+      { label: "最近港鐵／3D步程", value: `${mtr.name_tc} ${mtr.walk_min}分（${mtr.walk_m}m）` },
+      { label: is3dpn ? "有蓋比例／室外爬升" : "室外爬升 (LiDAR*)", value: is3dpn ? `有蓋 ${covPct}% · ${climb.toFixed(0)}m` : (climb != null ? `${climb.toFixed(0)}m` : "未有提供") },
+      { label: is3dpn ? "樓梯／扶手梯／🛗" : "巴士站 (300m*) / 機場", value: is3dpn ? `${stairsN}梯 · ${escN}扶 · ${liftN}🛗` : `${busCnt ?? "--"} 站 · ${airMin ?? "--"}分` },
       { label: "返中環年時間／車費*", value: cenAnn && cenAnn.annual_fare_hkd ? `${cenAnn.annual_hours}h (${cenAnn.annual_days}日) / $${cenAnn.annual_fare_hkd.toLocaleString()}` : "未有提供" },
-      { label: "巴士站 (300m*) / 機場", value: `${busCnt ?? "--"} 站 · ${airMin ?? "--"}分` },
-      { label: "公眾停車場／EV (800m)", value: carparks.available ? `${carparks.count_800m} 個 (${carparks.ev_count_800m} EV)` : "未有提供" },
     ],
     extra_note: cp0 ? `最近停車場：${cp0.name} (${cp0.dist_m}m${cp0.vacancy != null ? ` · 空位 ${cp0.vacancy}` : ""})` : "",
   };
@@ -970,7 +1257,11 @@ export async function clientBuildReport(lat, lng, name, sub) {
   const red_flags = [];
   if (fLv === "high") red_flags.push({ tone: "high", title: "高水浸風險地段", text: l6Headline });
   else if (cutoff) red_flags.push({ tone: "mid", title: "黑雨出入斷路風險", text: `往${mtr.name_tc}站沿路模擬積水最高 ${routeMaxPluv.toFixed(2)}m 或近黑點。` });
-  if (climb != null && climb > 20) red_flags.push({ tone: "mid", title: `行去港鐵要爬長命斜（≈${flEq} 層樓）`, text: `LiDAR 估算最大爬升 ${climb.toFixed(0)}m，長者或推 BB 車務必實地試行。` });
+  if (elevProf.terrain_level === "poor") {
+    const rfTitle = (is3dpn && (stairsN || 0) >= 3) ? `行去港鐵要爬坡／多段樓梯（${stairsN} 段）` : `行去港鐵要爬長命斜（≈${flEq} 層樓）`;
+    const rfDetail = is3dpn ? `地政總署 3D 行人網絡：室外爬升 ${climb.toFixed(0)}m，途經 ${stairsN} 段樓梯，長者或推 BB 車務必實地試行。` : `LiDAR 估算最大爬升 ${climb.toFixed(0)}m，長者或推 BB 車務必實地試行。`;
+    red_flags.push({ tone: "mid", title: rfTitle, text: rfDetail });
+  }
   if (slopes50.available && slopes50.private_count > 0) red_flags.push({ tone: "mid", title: `50m 內疑有 ${slopes50.private_count} 個私人維修斜坡`, text: "有機會涉及業主攤分斜坡維修費（坡費），簽約前必查大廈公契。" });
   if (hasOzpRisk) red_flags.push({ tone: "mid", title: `隔離 200m 見 OZP ${devZ.slice(0, 2).join(", ")} 用途`, text: "屬潛在發展／遮景風險提示（非預測），睇樓宜留意周邊空地動向。" });
   if (stress >= 4) red_flags.push({ tone: "high", title: "24 小時噪音／空氣壓力偏高", text: l4.headline_tc });
@@ -1014,7 +1305,7 @@ export async function clientBuildReport(lat, lng, name, sub) {
     persona_fit: { suitable_for: suitable_for.slice(0, 4), think_twice_for: think_twice_for.slice(0, 4) },
     ten_years_prompt: {
       title_tc: "十年後嘅你，仲覺得呢度啱住嗎？",
-      text_tc: `試想像十年後：屋企長輩行路可能慢咗，今日由${mtr.name_tc}站行返嚟嘅${climb > 10 ? `「${climb.toFixed(0)}m 斜路」到時仲輕鬆唔輕鬆？` : "平路優勢可能會越嚟越值錢。"} 小朋友長大後，${poa.secondary?.code || "本區"}中學校網同去${h1.name_tc}嘅 ${h1.drive_min} 分鐘車程仲啱唔啱用？買樓唔係買今日睇樓嗰 15 分鐘，而係買未來十幾年每日嘅體感。`,
+      text_tc: `試想像十年後：屋企長輩行路可能慢咗，今日由${mtr.name_tc}站行返嚟嘅${(is3dpn && elevProf.terrain_level !== "good") ? `「室外爬升 ${climb.toFixed(0)}m／${stairsN} 段樓梯」到時仲輕鬆唔輕鬆？` : (climb > 10 ? `「${climb.toFixed(0)}m 斜路」到時仲輕鬆唔輕鬆？` : "平路／扶手電梯優勢可能會越嚟越值錢。")} 小朋友長大後，${poa.secondary?.code || "本區"}中學校網同去${h1.name_tc}嘅 ${h1.drive_min} 分鐘車程仲啱唔啱用？買樓唔係買今日睇樓嗰 15 分鐘，而係買未來十幾年每日嘅體感。`,
     },
     layers: [layerTraffic, l2, l3, l4, l5, l6, l7, l8],
     checklist: checklist.slice(0, 8),
@@ -1024,6 +1315,8 @@ export async function clientBuildReport(lat, lng, name, sub) {
       flood_preview_rp200: flood200Url,
       flood_preview_rp50: flood50Url,
       nearest_mtr: mtr,
+      ped_route_coords: elevProf.route_coords || [],
+      ped_route_source: elevProf.source || "lidar_fallback",
       nearest_hospital: h1,
       hotspots: nearHs.slice(0, 4),
       coastal_areas: nearCa.slice(0, 3),
@@ -1038,6 +1331,7 @@ export async function clientBuildReport(lat, lng, name, sub) {
       },
     },
     sources: [
+      "地政總署 3D 行人網絡路線搜尋 API (CSDI 3D Pedestrian Network / Walkin' HK PedRoute)",
       "地政總署 5m/35m LiDAR DTM (Whole_HK_DTM_5m) 及地理資訊地圖 API",
       "城規會法定分區計劃大綱圖 (TPB OZP_PLAN_CSDI) 公開 GIS（純瀏覽器即時解壓）",
       "土木工程拓展署 (CEDD) 已登記人造斜坡名單 (50m 範圍，CSDI)",

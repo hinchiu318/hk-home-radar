@@ -250,6 +250,7 @@ html, body {
 .dot-red { background: #ef4444; }
 .dot-ozp-green { background: #22c55e; }
 .dot-ozp-dev { background: #f97316; }
+.dot-route { background: #0284c7; width: 14px; height: 4px; border-radius: 2px; }
 .dot-park { background: #7c3aed; }
 .dot-lib { background: #0d9488; }
 .dot-med { background: #dc2626; }
@@ -290,6 +291,17 @@ html, body {
 .annual-fare { margin-top: 8px; display: inline-block; font-size: 12.5px; font-weight: 700; color: #fde68a; background: rgba(251,191,36,0.14); padding: 3px 9px; border-radius: 7px; }
 
 .elevation-chart-wrap { background: #f8fafc; border: 1px solid var(--border); border-radius: 10px; padding: 10px; margin-bottom: 8px; }
+.walk-badges-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 6px; }
+.walk-pill {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 11.5px; font-weight: 600; padding: 3px 9px; border-radius: 999px;
+  background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1;
+}
+.walk-pill.ok { background: var(--good-bg); color: var(--good-ink); border-color: var(--good-bd); }
+.walk-pill.warn { background: var(--mid-bg); color: var(--mid-ink); border-color: var(--mid-bd); }
+.walk-pill.info { background: #e0f2fe; color: #075985; border-color: #7dd3fc; }
+.walk-route-note { font-size: 11.5px; color: var(--ink-muted); margin: 0 0 7px; line-height: 1.45; }
+.walk-route-note:empty, .walk-badges-row:empty { display: none; }
 .pain-verdict-bar {
   padding: 8px 11px; border-radius: 9px; font-size: 13px; font-weight: 600;
   background: #f1f5f9; color: var(--ink);
