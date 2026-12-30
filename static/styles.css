@@ -212,6 +212,7 @@ html, body {
 
 /* HERO MAP */
 .hero-map-card { margin-bottom: 16px; border-color: #cbd5e1; }
+.map-head-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .hero-map-card.map-fullscreen {
   position: fixed; inset: 10px; z-index: 3000; margin: 0;
   display: flex; flex-direction: column; box-shadow: 0 24px 64px rgba(15,23,42,0.35);
@@ -410,10 +411,11 @@ html, body {
 .compare-table th, .compare-table td { border-bottom: 1px solid var(--border); padding: 9px 11px; text-align: left; vertical-align: top; }
 .compare-table th { background: #f8fafc; font-weight: 700; }
 .compare-table td.row-label { font-weight: 600; color: var(--ink-muted); white-space: nowrap; width: 155px; }
-.compare-table td.win-cell { background: #ecfdf5; color: #065f46; font-weight: 600; }
-.win-badge {
-  display: inline-block; margin-left: 6px; font-size: 10.5px; font-weight: 800;
-  padding: 1px 6px; border-radius: 999px; background: #10b981; color: #fff;
+.compare-table td.diff-cell { background: #f8fafc; font-weight: 600; color: var(--ink); }
+.diff-tag {
+  display: inline-block; margin-left: 6px; font-size: 10.5px; font-weight: 700;
+  padding: 1px 6px; border-radius: 999px; background: #e0f2fe; color: #075985;
+  white-space: nowrap;
 }
 
 /* Responsive */
