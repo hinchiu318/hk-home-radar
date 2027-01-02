@@ -89,8 +89,8 @@
     </div>
   </header>
 
-  <!-- Sticky Two-Address Compare Strip -->
-  <div class="compare-strip">
+  <!-- Sticky Two-Address Compare Strip (hidden until >=1 slot pinned & outside Compare View) -->
+  <div id="compareStrip" class="compare-strip hidden">
     <div class="container compare-strip-inner">
       <div class="slot-group">
         <span class="slot-pill" id="slotALabel">盤 A：未選</span>
@@ -141,8 +141,6 @@
         </div>
         <div class="report-actions">
           <button id="quickCompareThisBtn" class="btn-battle-sm" type="button">⚖️ 搵個盤同佢比</button>
-          <button id="setSlotABtn" class="btn-secondary" type="button">設為盤 A</button>
-          <button id="setSlotBBtn" class="btn-secondary" type="button">設為盤 B</button>
           <button id="shareLinkBtn" class="btn-secondary" type="button">🔗 分享</button>
           <button id="downloadPdfBtn" class="btn-primary" type="button">📄 睇樓紙 (PDF)</button>
         </div>
@@ -320,19 +318,19 @@
       </footer>
     </section>
 
-    <!-- Quick-Pick B Modal (when clicking "⚖️ 搵個盤同佢比") -->
-    <section id="quickPickModal" class="compare-drawer hidden" aria-label="揀盤 B 對比">
+    <!-- Quick-Pick Slot Modal (used by "⚖️ 搵個盤同佢比" and "換盤") -->
+    <section id="quickPickModal" class="compare-drawer hidden" aria-label="揀選對比樓盤">
       <div class="compare-card quick-pick-card">
         <div class="card-head-row">
           <div>
-            <h3>⚖️ 揀邊個盤同「<span id="qpSlotAName">--</span>」比？</h3>
+            <h3 id="qpModalTitle">⚖️ 揀邊個盤同「<span id="qpSlotAName">--</span>」比？</h3>
             <p class="card-sub">輸入心水屋苑或直接撳熱門樓盤</p>
           </div>
           <button id="closeQpBtn" class="ghost-btn-dark" type="button">關閉</button>
         </div>
         <div class="search-shell" id="qpShell" style="max-width:100%;">
           <div class="search-input-wrap" style="border:1.5px solid #cbd5e1; box-shadow:none;">
-            <input id="qpInput" type="text" autocomplete="off" placeholder="搜尋盤 B（例：沙田第一城、太古城、堅道 100 號）" />
+            <input id="qpInput" type="text" autocomplete="off" placeholder="搜尋樓盤（例：沙田第一城、太古城、堅道 100 號）" />
           </div>
           <div id="qpDropdown" class="search-dropdown hidden"></div>
         </div>
@@ -347,24 +345,71 @@
       </div>
     </section>
 
-    <!-- Comparison Modal -->
-    <section id="compareDrawer" class="compare-drawer hidden" aria-label="A vs B 對比">
-      <div class="compare-card">
-        <div class="card-head-row">
-          <div>
-            <h3>⚖️ A vs B 對比（中性差異，唔計總分）</h3>
-            <p class="card-sub" id="compareCommuteSub">跟隨目前所選返工地點計算</p>
+    <!-- Full-Page A vs B Duel View (v8 — inline full page, not a modal!) -->
+    <section id="compareView" class="compare-view hidden" aria-label="A vs B 雙盤對決">
+      <div class="card cmp-header-card">
+        <div class="cmp-header-top">
+          <div class="cmp-title-wrap">
+            <button id="backToSingleBtn" class="ghost-btn-dark" type="button">← 返回單盤報告</button>
+            <div>
+              <h2>⚖️ 雙盤對決（中性差異，唔計總分）</h2>
+              <p class="card-sub" id="compareCommuteSub">跟隨目前所選返工地點計算</p>
+            </div>
           </div>
           <div class="compare-actions">
-            <button id="downloadComparePdfBtn" class="btn-primary" type="button">📄 決策紙 (PDF)</button>
+            <button id="swapCompareBtn" class="ghost-btn-dark" type="button">🔄 互換 A/B</button>
             <button id="shareCompareBtn" class="ghost-btn-dark" type="button">🔗 複製連結</button>
+            <button id="downloadComparePdfBtn" class="btn-primary" type="button">📄 決策紙 (PDF)</button>
             <button id="clearCompareBtn" class="ghost-btn-dark" type="button">清空</button>
-            <button id="closeCompareBtn" class="ghost-btn-dark" type="button">關閉</button>
           </div>
         </div>
-        <div id="compareHeroStrip" class="compare-hero-strip"></div>
-        <div id="compareTableWrap" class="compare-table-wrap"></div>
+        <div class="cmp-commute-bar">
+          <label class="cmp-hub-wrap">
+            <span>📍 返工區域：</span>
+            <select id="compareHubSelect" class="hub-select cmp-hub-select"></select>
+          </label>
+          <div class="office-setter cmp-office-setter" id="cmpOfficeShell">
+            <span class="office-icon">🏢</span>
+            <input id="cmpOfficeInput" type="text" autocomplete="off" placeholder="改公司地址（例：太古坊、科學園）" aria-label="對比頁設定公司地址" />
+            <button id="cmpOfficeClearBtn" class="office-clear hidden" type="button" aria-label="清除公司">✕</button>
+            <div id="cmpOfficeDropdown" class="search-dropdown hidden"></div>
+          </div>
+        </div>
       </div>
+
+      <!-- Dual Slot Summary Cards -->
+      <div id="compareSlotCards" class="cmp-slot-grid"></div>
+
+      <!-- 3-KPI Hero Diff Strip -->
+      <div id="compareHeroStrip" class="compare-hero-strip"></div>
+
+      <!-- Dual-Property Interactive Map -->
+      <section class="card cmp-map-card" id="compareMapCard" aria-label="雙盤位置與返工距離地圖">
+        <div class="card-head-row">
+          <div>
+            <h3>🗺️ 雙盤位置與返工距離</h3>
+            <p class="card-sub">藍標 A · 橙標 B · 深藍標返工地點（虛線為直線示意）</p>
+          </div>
+          <button id="fitCompareMapBtn" class="ghost-btn-dark" type="button">🎯 重置視野</button>
+        </div>
+        <div id="compareMap" class="leaflet-box compare-leaflet-box"></div>
+      </section>
+
+      <!-- Full Comparison Table -->
+      <section class="card cmp-table-card">
+        <h3>📊 逐項中性差異對比</h3>
+        <div id="compareTableWrap" class="compare-table-wrap"></div>
+      </section>
+
+      <!-- Side-by-side Red Flags & Persona Fit -->
+      <div id="compareDetailsGrid" class="cmp-details-grid"></div>
+
+      <!-- Verbatim Bilingual Disclaimer -->
+      <footer class="card disclaimer-card cmp-disclaimer-card">
+        <div class="disclaimer-badge">只用公開數據 · Public Open Data Only</div>
+        <p class="disclaimer-tc" id="cmpDisclaimerTc"></p>
+        <p class="disclaimer-en" id="cmpDisclaimerEn"></p>
+      </footer>
     </section>
   </main>
 

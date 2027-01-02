@@ -139,13 +139,16 @@ export async function downloadHomeReportPdf(report, opts = {}) {
   const sf = report.layers.find((l) => l.id === "safety_slope") || {};
   const md = report.layers.find((l) => l.id === "medical") || {};
   const am = report.layers.find((l) => l.id === "amenities") || {};
+  const bc = report.layers.find((l) => l.id === "building_community") || {};
+  const epEst = bc.estate_profile || null;
   const mtr = (tr.nearest_mtr || [])[0];
   const ep = tr.elevation_profile || {};
   const h1 = (md.hospitals || [])[0];
   const poa = sc.poa || {};
 
   ctx.fillStyle = "#475569"; ctx.font = `500 13px ${font}`;
-  ctx.fillText(`${report.address.sub_tc || "香港"} · 地面高程 ${sf.elev_mpd ?? "--"} mPD (LiDAR) · ${report.address.lat.toFixed(5)}, ${report.address.lng.toFixed(5)}`, padX, y);
+  const estPart = epEst ? ` · ${epEst.year_label_tc} · ${epEst.scale_label_tc}` : "";
+  ctx.fillText(fitText(ctx, `${report.address.sub_tc || "香港"} · ${sf.elev_mpd ?? "--"} mPD (LiDAR)${estPart}`, cw), padX, y);
   y += 30;
 
   // 4-KPI Hero Bar (High-impact scannable numbers!)
@@ -235,10 +238,10 @@ export async function downloadHomeReportPdf(report, opts = {}) {
   // Nearby Schools Top-3 Quick Matrix (KG / PRI / SEC / UNI)
   const ns = sc.nearby_schools || {};
   const schRows = [
-    ["幼稚園", (ns.kg || []).map((x) => `${x.name_tc}(${x.dist_m}m)`).join("、") || "—"],
-    ["小學", (ns.pri || []).map((x) => `${x.name_tc}(${x.dist_m}m)`).join("、") || "—"],
-    ["中學", (ns.sec || []).map((x) => `${x.name_tc}(${x.dist_m}m)`).join("、") || "—"],
-    ["大學", (ns.uni || []).map((x) => `${x.name_tc.split(" (")[0]}(~${x.transit_min}分)`).join("、") || "—"],
+    ["幼稚園", (ns.kg || []).slice(0, 3).map((x) => `${x.name_tc}(${x.dist_m}m)`).join("、") || "—"],
+    ["小學", (ns.pri || []).slice(0, 3).map((x) => `${x.name_tc}(${x.dist_m}m)`).join("、") || "—"],
+    ["中學", (ns.sec || []).slice(0, 3).map((x) => `${x.name_tc}(${x.dist_m}m)`).join("、") || "—"],
+    ["大學", (ns.uni || []).slice(0, 3).map((x) => `${x.name_tc.split(" (")[0]}(~${x.transit_min}分)`).join("、") || "—"],
   ];
   const schH = 38 + schRows.length * 24 + 10;
   drawBox(ctx, padX, y, cw, schH, "#f8fafc", "#cbd5e1", 9);
@@ -413,9 +416,9 @@ export async function downloadComparePdf(slotA, slotB, opts = {}) {
   ctx.textAlign = "left";
   y += 108;
 
-  // Comparison Table (all rows matching screen)
+  // Comparison Table (all 12 rows matching screen, compact rowH=46)
   const rows = opts.rows || [];
-  const colLblW = 280, colValW = (cw - colLblW) / 2, rowH = 54;
+  const colLblW = 280, colValW = (cw - colLblW) / 2, rowH = 46;
   drawBox(ctx, padX, y, cw, 44, "#0f4c81", "#0f4c81", 8);
   ctx.fillStyle = "#ffffff"; ctx.font = `800 14px ${font}`;
   ctx.fillText("比較項目", padX + 16, y + 13);
@@ -428,12 +431,12 @@ export async function downloadComparePdf(slotA, slotB, opts = {}) {
     ctx.fillStyle = bg; ctx.fillRect(padX, y, cw, rowH);
     ctx.strokeStyle = "#e2e8f0"; ctx.lineWidth = 1;
     ctx.strokeRect(padX, y, cw, rowH);
-    ctx.fillStyle = "#334155"; ctx.font = `700 12.5px ${font}`;
-    ctx.fillText(fitText(ctx, r.lbl, colLblW - 24), padX + 16, y + 18);
-    ctx.fillStyle = r.diffA ? "#0f4c81" : "#1e293b"; ctx.font = `${r.diffA ? "800" : "500"} 12.5px ${font}`;
-    ctx.fillText(fitText(ctx, r.valA + (r.diffA && r.tag ? ` [${r.tag}]` : ""), colValW - 24), padX + colLblW + 14, y + 18);
-    ctx.fillStyle = r.diffB ? "#c2410c" : "#1e293b"; ctx.font = `${r.diffB ? "800" : "500"} 12.5px ${font}`;
-    ctx.fillText(fitText(ctx, r.valB + (r.diffB && r.tag ? ` [${r.tag}]` : ""), colValW - 24), padX + colLblW + colValW + 14, y + 18);
+    ctx.fillStyle = "#334155"; ctx.font = `700 12.2px ${font}`;
+    ctx.fillText(fitText(ctx, r.lbl, colLblW - 24), padX + 16, y + 15);
+    ctx.fillStyle = r.diffA ? "#0f4c81" : "#1e293b"; ctx.font = `${r.diffA ? "800" : "500"} 12.2px ${font}`;
+    ctx.fillText(fitText(ctx, r.valA + (r.diffA && r.tag ? ` [${r.tag}]` : ""), colValW - 24), padX + colLblW + 14, y + 15);
+    ctx.fillStyle = r.diffB ? "#c2410c" : "#1e293b"; ctx.font = `${r.diffB ? "800" : "500"} 12.2px ${font}`;
+    ctx.fillText(fitText(ctx, r.valB + (r.diffB && r.tag ? ` [${r.tag}]` : ""), colValW - 24), padX + colLblW + colValW + 14, y + 15);
     y += rowH;
   });
   y += 22;

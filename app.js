@@ -49,6 +49,15 @@ function loadSavedOffice() {
   } catch { return null; }
 }
 
+const HUB_COORDS = {
+  CEN: [22.2820, 114.1582, "中環"], ADM: [22.2790, 114.1646, "金鐘"], CAB: [22.2803, 114.1850, "銅鑼灣"],
+  QUB: [22.2879, 114.2098, "鰂魚涌／太古坊"], TST: [22.2974, 114.1722, "尖沙咀"], MOK: [22.3193, 114.1694, "旺角"],
+  KOB: [22.3235, 114.2141, "九龍灣"], KWT: [22.3121, 114.2263, "觀塘"], TKO: [22.3075, 114.2600, "將軍澳"],
+  WCH: [22.2481, 114.1681, "黃竹坑"], SHT: [22.3826, 114.1879, "沙田"], UNI: [22.4133, 114.2102, "大學／科學園"],
+  TSW: [22.3736, 114.1178, "荃灣"], KWF: [22.3569, 114.1279, "葵芳"], TSY: [22.3584, 114.1070, "青衣"],
+  AIR: [22.3160, 113.9367, "機場"], LOK: [22.5145, 114.0656, "落馬洲"], LOW: [22.5282, 114.1133, "羅湖"],
+};
+
 const state = {
   currentReport: null,
   slotA: null,
@@ -60,6 +69,8 @@ const state = {
   customCommuteCache: new WeakMap(),
   activeLens: "all",
   activeSchoolTab: "kg",
+  schoolLocalOnly: false,
+  quickPickTarget: "B",
   dualPickA: null,
   dualPickB: null,
   visibleFac: {
@@ -70,6 +81,8 @@ const state = {
   map: null,
   mapOverlays: null,
   facGroups: {},
+  compareMap: null,
+  compareMapLayer: null,
   mapResizeObs: null,
   lastMapWidth: 0,
   searchTimer: null,
@@ -103,6 +116,7 @@ const els = {
 
   headerCompareBtn: document.getElementById("headerCompareBtn"),
   compareCount: document.getElementById("compareCount"),
+  compareStrip: document.getElementById("compareStrip"),
   slotALabel: document.getElementById("slotALabel"),
   slotBLabel: document.getElementById("slotBLabel"),
   openCompareNowBtn: document.getElementById("openCompareNowBtn"),
@@ -114,8 +128,6 @@ const els = {
   repGenTime: document.getElementById("repGenTime"),
   quickCompareThisBtn: document.getElementById("quickCompareThisBtn"),
   shareLinkBtn: document.getElementById("shareLinkBtn"),
-  setSlotABtn: document.getElementById("setSlotABtn"),
-  setSlotBBtn: document.getElementById("setSlotBBtn"),
   downloadPdfBtn: document.getElementById("downloadPdfBtn"),
 
   lensNote: document.getElementById("lensNote"),
@@ -162,20 +174,32 @@ const els = {
   sourcesList: document.getElementById("sourcesList"),
 
   quickPickModal: document.getElementById("quickPickModal"),
+  qpModalTitle: document.getElementById("qpModalTitle"),
   qpSlotAName: document.getElementById("qpSlotAName"),
   qpShell: document.getElementById("qpShell"),
   qpInput: document.getElementById("qpInput"),
   qpDropdown: document.getElementById("qpDropdown"),
   closeQpBtn: document.getElementById("closeQpBtn"),
 
-  compareDrawer: document.getElementById("compareDrawer"),
+  compareView: document.getElementById("compareView"),
+  backToSingleBtn: document.getElementById("backToSingleBtn"),
+  swapCompareBtn: document.getElementById("swapCompareBtn"),
+  compareHubSelect: document.getElementById("compareHubSelect"),
+  cmpOfficeShell: document.getElementById("cmpOfficeShell"),
+  cmpOfficeInput: document.getElementById("cmpOfficeInput"),
+  cmpOfficeClearBtn: document.getElementById("cmpOfficeClearBtn"),
+  cmpOfficeDropdown: document.getElementById("cmpOfficeDropdown"),
+  compareSlotCards: document.getElementById("compareSlotCards"),
+  fitCompareMapBtn: document.getElementById("fitCompareMapBtn"),
   compareCommuteSub: document.getElementById("compareCommuteSub"),
   compareHeroStrip: document.getElementById("compareHeroStrip"),
   compareTableWrap: document.getElementById("compareTableWrap"),
+  compareDetailsGrid: document.getElementById("compareDetailsGrid"),
+  cmpDisclaimerTc: document.getElementById("cmpDisclaimerTc"),
+  cmpDisclaimerEn: document.getElementById("cmpDisclaimerEn"),
   downloadComparePdfBtn: document.getElementById("downloadComparePdfBtn"),
   shareCompareBtn: document.getElementById("shareCompareBtn"),
   clearCompareBtn: document.getElementById("clearCompareBtn"),
-  closeCompareBtn: document.getElementById("closeCompareBtn"),
   appToast: document.getElementById("appToast"),
 };
 
@@ -305,6 +329,23 @@ function getHouseholdCommuteSync(report, h1Code = state.hub1, h2Code = state.hub
   return { a, b, totHrs, totDays, totFare: totFare > 0 ? totFare : null };
 }
 
+function syncLayer1CommuteCard() {
+  if (!state.currentReport) return;
+  const hh = getHouseholdCommuteSync(state.currentReport, state.hub1, state.hub2);
+  if (!hh) return;
+  const card = els.dailyLayersGrid?.querySelector('[data-layer-id="traffic"]');
+  if (!card) return;
+  const boxes = card.querySelectorAll(".metric-box");
+  if (boxes.length < 4) return;
+  const box4 = boxes[3];
+  const sp = box4.querySelector("span"), st = box4.querySelector("strong");
+  if (!sp || !st) return;
+  const destLbl = hh.a.dest_code === "OFFICE" ? `🏢 返${hh.a.dest}` : `⏱️ 返${hh.a.dest}`;
+  const farePart = hh.totFare != null ? ` / $${hh.totFare.toLocaleString()}` : "";
+  sp.textContent = `${destLbl}年時間／費*`;
+  st.textContent = `${hh.totHrs}h (${hh.totDays}日)${farePart}`;
+}
+
 async function renderAnnualCommute(trafficLayer) {
   const hubs = trafficLayer.commute_hubs || trafficLayer.commute_annual || [];
   if (!hubs.length) {
@@ -352,10 +393,15 @@ async function renderAnnualCommute(trafficLayer) {
   const splitHtml = hh.b
     ? `<div class="annual-split"><span>👤 ${esc(hh.a.dest)}：${hh.a.annual_hours}h（${hh.a.one_way_min}分）</span><span>👥 ${esc(hh.b.dest)}：${hh.b.annual_hours}h（${hh.b.one_way_min}分）</span></div>`
     : `<div class="annual-sub">返 <strong>${esc(destLabel)}</strong> · 單程 ${hh.a.one_way_min} 分 · 轉 ${hh.a.transfers} 次 ${railNote}</div>`;
+  const notePills = [];
+  if (hh.a.feeder_note) notePills.push(`<span class="annual-note-pill info">🚌 ${esc(hh.a.feeder_note)}</span>`);
+  if (hh.a.fare_note) notePills.push(`<span class="annual-note-pill warn">💡 ${esc(hh.a.fare_note)}</span>`);
+  const notesHtml = notePills.length ? `<div class="annual-notes">${notePills.join("")}</div>` : "";
   els.annualHero.innerHTML = `
     <div class="annual-big">${hh.b ? "兩人 " : ""}${hh.totHrs} 小時／年 ≈ ${hh.totDays} 日</div>
     ${splitHtml}
-    <div class="annual-fare">${fareTxt}</div>`;
+    <div class="annual-fare">${fareTxt}</div>${notesHtml}`;
+  syncLayer1CommuteCard();
 }
 
 // =====================================================================
@@ -436,9 +482,11 @@ function initOrUpdateMap(report) {
     if (w.lat == null || w.lng == null) return;
     worksCnt++;
     const u = safeUrl(w.url);
+    const isDirect = w.direct_url !== false;
+    const lkLabel = isDirect ? "🔗 項目官網 ↗" : "🔗 部門總覽 ↗";
     const titleHtml = u ? `<a href="${esc(u)}" target="_blank" rel="noopener" class="work-title-link">${esc(w.name_tc)} ↗</a>` : `<strong>${esc(w.name_tc)}</strong>`;
     L.marker([w.lat, w.lng], { icon: makeEmojiIcon("🏗️", "fac-pin-works") })
-      .bindPopup(`${titleHtml}<br/>${esc(w.dept)} · ${esc(w.status_tc)} · ${w.dist_m}m${u ? `<br/><a href="${esc(u)}" target="_blank" rel="noopener">🔗 項目官網 ↗</a>` : ""}`)
+      .bindPopup(`${titleHtml}<br/>${esc(w.dept)} · ${esc(w.status_tc)} · ${w.dist_m}m${u ? `<br/><a href="${esc(u)}" target="_blank" rel="noopener">${lkLabel}</a>` : ""}`)
       .addTo(state.facGroups.works);
   });
   (ctx.tpb_apps || []).forEach((t) => {
@@ -593,32 +641,57 @@ function renderElevationChart(trafficLayer, groundMpd) {
 // =====================================================================
 function renderWorkItemHtml(p) {
   const u = safeUrl(p.url);
+  const isDirect = p.direct_url !== false;
+  const lkLabel = isDirect ? "🔗 項目官網 ↗" : "🔗 部門總覽 ↗";
+  const lkCls = isDirect ? "work-link" : "work-link work-link-generic";
   const titleHtml = u
     ? `<a class="work-title-link" href="${esc(u)}" target="_blank" rel="noopener">🏗️ ${esc(p.name_tc)} ↗</a>`
     : `<strong>🏗️ ${esc(p.name_tc)}</strong>`;
   return `<div class="work-item">
     <div class="work-item-head">${titleHtml}<span class="work-dept">${esc(p.dept || p.category_tc)}</span></div>
-    <div class="work-item-meta">${p.code ? `${esc(p.code)} · ` : ""}${p.dist_m}m · ${esc(p.status_tc)}${u ? ` · <a class="work-link" style="margin:0;" href="${esc(u)}" target="_blank" rel="noopener">🔗 項目官網 ↗</a>` : ""}</div>
+    <div class="work-item-meta">${p.code ? `${esc(p.code)} · ` : ""}${p.dist_m}m · ${esc(p.status_tc)}${u ? ` · <a class="${lkCls}" style="margin:0;" href="${esc(u)}" target="_blank" rel="noopener">${lkLabel}</a>` : ""}</div>
   </div>`;
+}
+
+function schoolTypeCls(typeTc) {
+  const t = String(typeTc || "");
+  if (["官立", "資助", "按位津貼", "八大資助"].includes(t)) return "type-local";
+  if (t === "直資") return "type-dss";
+  if (["國際", "英基", "私立"].includes(t)) return "type-intl";
+  return "";
 }
 
 function renderSchoolSelectorHtml(layer) {
   const ns = layer.nearby_schools || {};
   const tab = state.activeSchoolTab || "kg";
   const tabs = [["kg", "🧸 幼稚園"], ["pri", "🎒 小學"], ["sec", "🏫 中學"], ["uni", "🎓 大學"]];
-  const rows = ns[tab] || [];
+  const canFilterLocal = tab === "pri" || tab === "sec";
+  let rows = [...(ns[tab] || [])];
+  if (canFilterLocal && state.schoolLocalOnly) {
+    rows = rows.filter((s) => ["官立", "資助", "按位津貼"].includes(s.type_tc));
+  }
+  rows = rows.slice(0, 3);
+  const homeDist = String(layer.poa?.secondary?.district_tc || "").replace(/區$/, "").trim();
   const listHtml = rows.length
-    ? rows.map((s, i) => `
+    ? rows.map((s, i) => {
+      const sDist = String(s.district_tc || "").replace(/區$/, "").trim();
+      const crossDist = canFilterLocal && homeDist && sDist && homeDist !== sDist;
+      return `
       <div class="school-row">
         <div class="school-row-main">
           <span class="school-rank">${i + 1}</span>
           <span class="school-name">${esc(s.name_tc)}</span>
-          <span class="school-type">${esc(s.type_tc || "")}</span>
+          <span class="school-type ${schoolTypeCls(s.type_tc)}">${esc(s.type_tc || "")}</span>
+          ${crossDist ? `<span class="school-xdist">跨區</span>` : ""}
         </div>
         <span class="school-dist">${tab === "uni" ? `~${s.transit_min}分 · ${s.dist_km}km` : `${s.dist_m}m · ${s.walk_min}分`}</span>
-      </div>`).join("")
-    : `<div class="muted" style="padding:4px 2px;">暫未搵到附近紀錄</div>`;
-  return `<div class="school-tabs">${tabs.map(([k, lbl]) => `<button type="button" class="school-tab ${k === tab ? "active" : ""}" data-sch-tab="${k}">${lbl}</button>`).join("")}</div><div class="school-top3">${listHtml}</div>`;
+      </div>`;
+    }).join("")
+    : `<div class="muted" style="padding:4px 2px;">${state.schoolLocalOnly ? "3.5km 內暫無官津紀錄，試取消過濾" : "暫未搵到附近紀錄"}</div>`;
+  const filterBtn = canFilterLocal
+    ? `<button type="button" class="school-filter-btn ${state.schoolLocalOnly ? "active" : ""}" data-sch-local="1">🏛️ 只睇官津</button>`
+    : "";
+  return `<div class="school-bar-row"><div class="school-tabs">${tabs.map(([k, lbl]) => `<button type="button" class="school-tab ${k === tab ? "active" : ""}" data-sch-tab="${k}">${lbl}</button>`).join("")}</div>${filterBtn}</div><div class="school-top3">${listHtml}</div>`;
 }
 
 function buildLayerCardHtml(layer, num) {
@@ -686,6 +759,13 @@ function renderLayersOnly(report) {
       renderLayersOnly(report);
     });
   });
+  els.dailyLayersGrid.querySelectorAll("[data-sch-local]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.schoolLocalOnly = !state.schoolLocalOnly;
+      renderLayersOnly(report);
+    });
+  });
+  syncLayer1CommuteCard();
 }
 
 function applyLensUI() {
@@ -731,12 +811,105 @@ function updateCompareUI() {
   els.slotBLabel.textContent = state.slotB ? `B：${state.slotB.address.name_tc}` : "盤 B：未選";
   els.slotBLabel.classList.toggle("filled", Boolean(state.slotB));
   els.openCompareNowBtn.disabled = cnt < 2;
-  if (!state.currentReport) return;
-  const k = `${state.currentReport.address.lat},${state.currentReport.address.lng}`;
-  const isA = state.slotA && `${state.slotA.address.lat},${state.slotA.address.lng}` === k;
-  const isB = state.slotB && `${state.slotB.address.lat},${state.slotB.address.lng}` === k;
-  els.setSlotABtn.classList.toggle("pinned", Boolean(isA)); els.setSlotABtn.textContent = isA ? "✓ 盤 A" : "設為盤 A";
-  els.setSlotBBtn.classList.toggle("pinned", Boolean(isB)); els.setSlotBBtn.textContent = isB ? "✓ 盤 B" : "設為盤 B";
+  const inCompareView = els.compareView && !els.compareView.classList.contains("hidden");
+  if (els.compareStrip) els.compareStrip.classList.toggle("hidden", cnt === 0 || inCompareView);
+}
+
+function showSingleView() {
+  els.compareView.classList.add("hidden");
+  if (state.currentReport) {
+    els.emptyState.classList.add("hidden");
+    els.reportView.classList.remove("hidden");
+    updateCompareUI();
+    requestAnimationFrame(() => recenterMap(16, false));
+  } else {
+    els.emptyState.classList.remove("hidden");
+    els.reportView.classList.add("hidden");
+    updateCompareUI();
+  }
+}
+
+async function showCompareView() {
+  els.emptyState.classList.add("hidden");
+  els.reportView.classList.add("hidden");
+  els.compareView.classList.remove("hidden");
+  updateCompareUI();
+  await renderCompareTable();
+  requestAnimationFrame(() => initOrUpdateCompareMap());
+  setTimeout(() => initOrUpdateCompareMap(), 220);
+  els.compareView.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function getWorkPoint() {
+  if (state.myOffice && state.hub1 === "OFFICE") {
+    return { lat: state.myOffice.lat, lng: state.myOffice.lng, label: state.myOffice.name_tc };
+  }
+  const c = HUB_COORDS[state.hub1] || HUB_COORDS.CEN;
+  return { lat: c[0], lng: c[1], label: c[2] };
+}
+
+function initOrUpdateCompareMap() {
+  const A = state.slotA, B = state.slotB;
+  const mapEl = document.getElementById("compareMap");
+  if (!mapEl || !A || !B || els.compareView.classList.contains("hidden")) return;
+  if (!state.compareMap) {
+    state.compareMap = L.map("compareMap", {
+      zoomControl: true, scrollWheelZoom: false, minZoom: 10, maxZoom: 17,
+      maxBounds: [[22.12, 113.80], [22.58, 114.48]], maxBoundsViscosity: 0.7,
+    }).setView([22.31, 114.17], 12);
+    const landsdBase = L.tileLayer("https://mapapi.hkmapservice.gov.hk/gs/api/v1.0/xyz/basemap/WGS84/{z}/{x}/{y}.png", {
+      maxZoom: 17, attribution: "© 香港特別行政區政府地政總署",
+    });
+    let fb = false;
+    landsdBase.on("tileerror", () => {
+      if (fb) return; fb = true;
+      L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 17, attribution: "© OpenStreetMap" }).addTo(state.compareMap);
+    });
+    landsdBase.addTo(state.compareMap);
+    L.tileLayer("https://mapapi.hkmapservice.gov.hk/gs/api/v1.0/xyz/label/hk/tc/WGS84/{z}/{x}/{y}.png", { maxZoom: 17, opacity: 0.9 }).addTo(state.compareMap);
+    state.compareMapLayer = L.layerGroup().addTo(state.compareMap);
+  }
+  state.compareMap.invalidateSize({ animate: false });
+  state.compareMapLayer.clearLayers();
+
+  const pts = [];
+  const aLL = [A.address.lat, A.address.lng], bLL = [B.address.lat, B.address.lng];
+  const hhA = getHouseholdCommuteSync(A, state.hub1, state.hub2);
+  const hhB = getHouseholdCommuteSync(B, state.hub1, state.hub2);
+  const mtrA = (A.layers.find((l) => l.id === "traffic")?.nearest_mtr || [])[0];
+  const mtrB = (B.layers.find((l) => l.id === "traffic")?.nearest_mtr || [])[0];
+
+  const wp = getWorkPoint();
+  const wLL = [wp.lat, wp.lng];
+  L.polyline([aLL, wLL], { color: "#1d4ed8", weight: 2.5, dashArray: "6 6", opacity: 0.72 }).addTo(state.compareMapLayer);
+  L.polyline([bLL, wLL], { color: "#d97706", weight: 2.5, dashArray: "6 6", opacity: 0.72 }).addTo(state.compareMapLayer);
+  L.marker(wLL, { icon: L.divIcon({ className: "", html: `<div class="cmp-pin cmp-pin-off">🏢</div>`, iconSize: [32, 32], iconAnchor: [16, 16] }), zIndexOffset: 1000 })
+    .bindPopup(`<strong>返工：${esc(wp.label)}</strong>`).addTo(state.compareMapLayer);
+  pts.push(wLL);
+
+  L.marker(aLL, { icon: L.divIcon({ className: "", html: `<div class="cmp-pin cmp-pin-a">A</div>`, iconSize: [34, 34], iconAnchor: [17, 17] }), zIndexOffset: 900 })
+    .bindPopup(`<strong>盤 A：${esc(A.address.name_tc)}</strong>${mtrA ? `<br/>最近港鐵：${esc(mtrA.name_tc)} (${mtrA.walk_min}分)` : ""}${hhA ? `<br/>返${esc(wp.label)}：單程 ${hhA.a.one_way_min} 分` : ""}`)
+    .addTo(state.compareMapLayer);
+  L.marker(bLL, { icon: L.divIcon({ className: "", html: `<div class="cmp-pin cmp-pin-b">B</div>`, iconSize: [34, 34], iconAnchor: [17, 17] }), zIndexOffset: 900 })
+    .bindPopup(`<strong>盤 B：${esc(B.address.name_tc)}</strong>${mtrB ? `<br/>最近港鐵：${esc(mtrB.name_tc)} (${mtrB.walk_min}分)` : ""}${hhB ? `<br/>返${esc(wp.label)}：單程 ${hhB.a.one_way_min} 分` : ""}`)
+    .addTo(state.compareMapLayer);
+  pts.push(aLL, bLL);
+
+  if (pts.length >= 2) {
+    state.compareMap.fitBounds(L.latLngBounds(pts), { padding: [42, 42], maxZoom: 14 });
+  }
+}
+
+function openQuickPick(targetSlot = "B") {
+  state.quickPickTarget = targetSlot;
+  const other = targetSlot === "B" ? state.slotA : state.slotB;
+  const otherName = other?.address?.name_tc || "另一盤";
+  els.qpModalTitle.innerHTML = targetSlot === "B"
+    ? `⚖️ 揀邊個盤同「<span id="qpSlotAName">${esc(otherName)}</span>」比？`
+    : `⚖️ 更換盤 A（對比「<span id="qpSlotAName">${esc(otherName)}</span>」）`;
+  els.qpInput.value = "";
+  els.quickPickModal.classList.remove("hidden");
+  els.qpInput.focus();
 }
 
 function buildComparePayload(A, B) {
@@ -755,11 +928,17 @@ function buildComparePayload(A, B) {
   const heroCards = [
     { label: "⏱️ 10 年通勤差", value: fasterName },
     { label: "🚩 紅旗數目", value: `A: ${rfA}  vs  B: ${rfB}` },
-    { label: "💰 每年車費差", value: cheaperName },
+    { label: hhA?.a?.fare_note ? "💰 每年車費差（機鐵估算*）" : "💰 每年車費差", value: cheaperName },
   ];
+
+  const estateFmt = (r) => {
+    const ep = gl(r, "building_community").estate_profile;
+    return ep ? `${ep.year_label_tc} · ${ep.scale_label_tc}` : "見百樓圖網／BMIS";
+  };
 
   const defs = [
     { lbl: "🚩 紅旗數目", val: (r) => `${(r.red_flags || []).length} 個`, score: (r) => (r.red_flags || []).length, dir: "min", tag: "較少" },
+    { lbl: "🏢 屋苑樓齡／規模", val: estateFmt, score: () => null },
     { lbl: `⏱️ 返${commLbl}年時間`, val: (r) => { const h = getHouseholdCommuteSync(r, state.hub1, state.hub2); return h ? `${h.totHrs}h（≈${h.totDays}日）` : "—"; }, score: (r) => getHouseholdCommuteSync(r, state.hub1, state.hub2)?.totHrs ?? null, dir: "min", tag: "較短" },
     { lbl: "💰 八達通年費", val: (r) => { const h = getHouseholdCommuteSync(r, state.hub1, state.hub2); return h?.totFare != null ? `HK$${h.totFare.toLocaleString()}` : "—"; }, score: (r) => getHouseholdCommuteSync(r, state.hub1, state.hub2)?.totFare ?? null, dir: "min", tag: "較平" },
     { lbl: "🥾 港鐵步程爬升", val: (r) => { const p = gl(r, "traffic").elevation_profile || {}; return p.source === "non_mtr_area" ? "非港鐵區" : (p.source === "csdi_3dpn" ? `${p.max_climb_m.toFixed(0)}m · 梯${p.stairs_count} · 蓋${p.covered_pct}%` : (p.max_climb_m != null ? `${p.max_climb_m.toFixed(0)}m` : "—")); }, score: (r) => (gl(r, "traffic").elevation_profile || {}).max_climb_m, dir: "min", tag: "較平" },
@@ -780,20 +959,73 @@ function buildComparePayload(A, B) {
     }
     return { lbl: d.lbl, valA: d.val(A), valB: d.val(B), diffA, diffB, tag: d.tag || "" };
   });
-  return { commLbl, heroCards, rows };
+  return { commLbl, heroCards, rows, fareNote: hhA?.a?.fare_note || null, feederNote: hhA?.a?.feeder_note || null };
 }
 
 async function renderCompareTable() {
   const A = state.slotA, B = state.slotB;
   if (!A || !B) {
     els.compareHeroStrip.innerHTML = "";
+    els.compareSlotCards.innerHTML = "";
+    els.compareDetailsGrid.innerHTML = "";
     els.compareTableWrap.innerHTML = `<p class="muted">請先揀兩個地址作為盤 A 及盤 B。</p>`;
     return;
   }
-  if (state.myOffice) await Promise.all([getOfficeCommuteFor(A), getOfficeCommuteFor(B)]);
-  const { commLbl, heroCards, rows } = buildComparePayload(A, B);
-  els.compareCommuteSub.textContent = `返工計算基準：${commLbl}（240 日／年，中性差異唔計總分）`;
+  if (state.myOffice) {
+    await Promise.all([getOfficeCommuteFor(A), getOfficeCommuteFor(B)]);
+    els.cmpOfficeInput.value = state.myOffice.name_tc;
+    els.cmpOfficeClearBtn.classList.remove("hidden");
+  } else {
+    els.cmpOfficeInput.value = "";
+    els.cmpOfficeClearBtn.classList.add("hidden");
+  }
+  const hubsA = (A.layers.find((l) => l.id === "traffic")?.commute_hubs) || [];
+  els.compareHubSelect.innerHTML = (state.myOffice ? `<option value="OFFICE" ${state.hub1 === "OFFICE" ? "selected" : ""}>🏢 公司：${esc(state.myOffice.name_tc)}</option>` : "") +
+    hubsA.map((x) => `<option value="${x.dest_code}" ${x.dest_code === state.hub1 ? "selected" : ""}>返${esc(x.dest)}</option>`).join("");
+
+  const { commLbl, heroCards, rows, fareNote, feederNote } = buildComparePayload(A, B);
+  const subNotes = [`返工基準：${commLbl}（240 日／年，中性差異唔計總分）`];
+  if (feederNote) subNotes.push(feederNote);
+  if (fareNote) subNotes.push(fareNote);
+  els.compareCommuteSub.textContent = subNotes.join(" · ");
   els.compareHeroStrip.innerHTML = heroCards.map((c) => `<div class="ch-card"><span>${esc(c.label)}</span><strong>${esc(c.value)}</strong></div>`).join("");
+
+  // Dual Slot Summary Cards
+  const slotCard = (sl, key) => {
+    const ep = sl.layers.find((l) => l.id === "building_community")?.estate_profile;
+    const rfCnt = (sl.red_flags || []).length;
+    return `<div class="cmp-slot-card ${key === "B" ? "slot-b" : ""}">
+      <div class="cmp-slot-head">
+        <div>
+          <span class="dual-tag ${key === "A" ? "tag-a" : "tag-b"}">盤 ${key}</span>
+          <h3 class="cmp-slot-name">${esc(sl.address.name_tc)}</h3>
+          <div class="muted">${esc(sl.address.sub_tc || "香港")}</div>
+        </div>
+        <div class="cmp-slot-pills">
+          ${ep ? `<span class="meta-pill">🏢 ${esc(ep.year_start === ep.year_end ? ep.year_start + "年" : ep.year_start + "–" + ep.year_end)} · ${ep.blocks ? ep.blocks + "座" : ""}</span>` : ""}
+          <span class="badge ${rfCnt ? "badge-mid" : "badge-good"}">🚩 ${rfCnt} 個紅旗</span>
+        </div>
+      </div>
+      <div class="cmp-slot-actions">
+        <button type="button" class="ghost-btn-dark" data-cmp-open="${key}">睇完整報告</button>
+        <button type="button" class="ghost-btn-dark" data-cmp-swap-slot="${key}">換盤 ${key}</button>
+      </div>
+    </div>`;
+  };
+  els.compareSlotCards.innerHTML = slotCard(A, "A") + slotCard(B, "B");
+  els.compareSlotCards.querySelectorAll("[data-cmp-open]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.cmpOpen === "A" ? state.slotA : state.slotB;
+      if (!target) return;
+      renderReport(target);
+      showSingleView();
+      syncUrlFromReport(target);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    });
+  });
+  els.compareSlotCards.querySelectorAll("[data-cmp-swap-slot]").forEach((btn) => {
+    btn.addEventListener("click", () => openQuickPick(btn.dataset.cmpSwapSlot));
+  });
 
   const nameA = `盤 A：${A.address.name_tc}`, nameB = `盤 B：${B.address.name_tc}`;
   const body = rows.map((r) => `<tr>
@@ -802,6 +1034,24 @@ async function renderCompareTable() {
     <td data-slot="B" data-slot-name="${esc(nameB)}" class="${r.diffB ? "diff-cell" : ""}">${esc(r.valB)}${r.diffB && r.tag ? `<span class="diff-tag">${esc(r.tag)}</span>` : ""}</td>
   </tr>`).join("");
   els.compareTableWrap.innerHTML = `<table class="compare-table"><thead><tr><th>項目</th><th>${esc(nameA)}</th><th>${esc(nameB)}</th></tr></thead><tbody>${body}</tbody></table>`;
+
+  // Side-by-side Red Flags & Persona Fit Details
+  const detailCard = (sl, key) => {
+    const rfs = sl.red_flags || [];
+    const fit = sl.persona_fit || {};
+    return `<section class="card cmp-detail-card ${key === "B" ? "slot-b" : ""}">
+      <h3>${key === "A" ? "🔵" : "🟠"} 盤 ${key}：${esc(sl.address.name_tc)}</h3>
+      <div class="cmp-detail-sub">🚩 紅旗一覽</div>
+      <ul class="cmp-detail-list">${rfs.length ? rfs.map((rf) => `<li><strong>${esc(rf.title)}</strong> — ${esc(rf.text)}</li>`).join("") : `<li>✅ 公開數據暫未見明顯紅旗</li>`}</ul>
+      <div class="cmp-detail-sub">✅ 較適合</div>
+      <ul class="cmp-detail-list">${(fit.suitable_for || []).map((t) => `<li>${esc(t)}</li>`).join("")}</ul>
+      <div class="cmp-detail-sub">⚠️ 要三思</div>
+      <ul class="cmp-detail-list">${(fit.think_twice_for || []).map((t) => `<li>${esc(t)}</li>`).join("")}</ul>
+    </section>`;
+  };
+  els.compareDetailsGrid.innerHTML = detailCard(A, "A") + detailCard(B, "B");
+  els.cmpDisclaimerTc.textContent = A.disclaimer_tc;
+  els.cmpDisclaimerEn.textContent = A.disclaimer_en;
 }
 
 async function runBattleCompare(locA, locB) {
@@ -813,9 +1063,9 @@ async function runBattleCompare(locA, locB) {
       fetchReportData(locB.lat, locB.lng, locB.name_tc, locB.sub_tc || ""),
     ]);
     state.slotA = rA; state.slotB = rB;
+    state.currentReport = rA;
     renderReport(rA);
-    await renderCompareTable();
-    els.compareDrawer.classList.remove("hidden");
+    await showCompareView();
     try { window.history.replaceState(null, "", buildCompareShareUrl()); } catch {}
   } catch (err) {
     showError(`對比載入失敗：${err.message}`);
@@ -891,6 +1141,13 @@ function applyOsmPatch(report, patch, seq) {
   }
   const ap = patch.amenities_patch;
   if (ap) {
+    if (ap.bus_stops_300m != null) {
+      const l1 = report.layers.find((l) => l.id === "traffic");
+      if (l1 && !l1.is_non_mtr) {
+        const bm = (l1.metrics || []).find((x) => x.label.includes("巴士"));
+        if (bm && bm.value === "背景補充中…") bm.value = `300m 約 ${ap.bus_stops_300m} 個巴士站*`;
+      }
+    }
     const l2 = report.layers.find((l) => l.id === "amenities");
     if (l2) { l2.essentials_300m = ap.essentials_300m; const m = (l2.metrics || []).find((x) => x.label.includes("300m")); if (m) m.value = ap.essentials_label; }
     const l5 = report.layers.find((l) => l.id === "building_community");
@@ -970,6 +1227,7 @@ async function loadOsmAsync(report, seq) {
 async function loadReport(lat, lng, name, sub, { scroll = true, updateUrl = true } = {}) {
   clearError();
   const seq = ++state.loadSeq;
+  els.compareView.classList.add("hidden");
   els.loadingBanner.classList.remove("hidden");
   try {
     const data = await fetchReportData(lat, lng, name, sub);
@@ -1095,25 +1353,56 @@ els.hub2Select.addEventListener("change", () => {
   if (tr) { renderAnnualCommute(tr); syncUrlFromReport(state.currentReport); }
 });
 
-// Quick-pick B from single report
+// Quick-pick A/B modal (from "⚖️ 搵個盤同佢比" or "換盤 A/B")
 els.quickCompareThisBtn.addEventListener("click", () => {
   if (!state.currentReport) return;
   state.slotA = state.currentReport; updateCompareUI();
-  els.qpSlotAName.textContent = state.currentReport.address.name_tc;
-  els.qpInput.value = ""; els.quickPickModal.classList.remove("hidden"); els.qpInput.focus();
+  openQuickPick("B");
 });
 els.closeQpBtn.addEventListener("click", () => els.quickPickModal.classList.add("hidden"));
 els.quickPickModal.addEventListener("click", (e) => { if (e.target === els.quickPickModal) els.quickPickModal.classList.add("hidden"); });
-wireAutocomplete(els.qpShell, els.qpInput, els.qpDropdown, (c) => {
+const handleQuickPick = (c) => {
   els.quickPickModal.classList.add("hidden");
-  runBattleCompare(state.slotA.address, c);
-});
+  if (state.quickPickTarget === "A" && state.slotB) runBattleCompare(c, state.slotB.address);
+  else if (state.slotA) runBattleCompare(state.slotA.address, c);
+};
+wireAutocomplete(els.qpShell, els.qpInput, els.qpDropdown, handleQuickPick);
 document.querySelectorAll(".qp-chip").forEach((chip) => {
-  chip.addEventListener("click", () => {
-    els.quickPickModal.classList.add("hidden");
-    runBattleCompare(state.slotA.address, { lat: +chip.dataset.lat, lng: +chip.dataset.lng, name_tc: chip.dataset.name, sub_tc: chip.dataset.sub });
-  });
+  chip.addEventListener("click", () => handleQuickPick({ lat: +chip.dataset.lat, lng: +chip.dataset.lng, name_tc: chip.dataset.name, sub_tc: chip.dataset.sub }));
 });
+
+// Compare View inline office & hub controls
+wireAutocomplete(els.cmpOfficeShell, els.cmpOfficeInput, els.cmpOfficeDropdown, async (c) => {
+  state.myOffice = { lat: c.lat, lng: c.lng, name_tc: c.name_tc };
+  state.hub1 = "OFFICE";
+  try { localStorage.setItem("hkhr_my_office", JSON.stringify(state.myOffice)); } catch {}
+  showToast(`🏢 已設定公司：${c.name_tc}`);
+  await renderCompareTable();
+  initOrUpdateCompareMap();
+  try { window.history.replaceState(null, "", buildCompareShareUrl()); } catch {}
+  const tr = state.currentReport?.layers?.find((l) => l.id === "traffic");
+  if (tr) renderAnnualCommute(tr);
+});
+els.cmpOfficeClearBtn.addEventListener("click", async () => {
+  state.myOffice = null; state.hub1 = "CEN";
+  els.cmpOfficeInput.value = ""; els.cmpOfficeClearBtn.classList.add("hidden");
+  els.officeInput.value = ""; els.officeClearBtn.classList.add("hidden");
+  try { localStorage.removeItem("hkhr_my_office"); } catch {}
+  await renderCompareTable();
+  initOrUpdateCompareMap();
+  try { window.history.replaceState(null, "", buildCompareShareUrl()); } catch {}
+  const tr = state.currentReport?.layers?.find((l) => l.id === "traffic");
+  if (tr) renderAnnualCommute(tr);
+});
+els.compareHubSelect.addEventListener("change", async () => {
+  state.hub1 = els.compareHubSelect.value;
+  await renderCompareTable();
+  initOrUpdateCompareMap();
+  try { window.history.replaceState(null, "", buildCompareShareUrl()); } catch {}
+  const tr = state.currentReport?.layers?.find((l) => l.id === "traffic");
+  if (tr) renderAnnualCommute(tr);
+});
+els.fitCompareMapBtn.addEventListener("click", () => initOrUpdateCompareMap());
 
 document.querySelectorAll(".lens-pill").forEach((btn) => btn.addEventListener("click", () => { state.activeLens = btn.dataset.lens; applyLensUI(); }));
 document.querySelectorAll(".fac-chip").forEach((btn) => {
@@ -1134,16 +1423,26 @@ els.shareLinkBtn.addEventListener("click", () => { if (state.currentReport) sync
 els.shareCompareBtn.addEventListener("click", () => copyTextWithFeedback(buildCompareShareUrl(), els.shareCompareBtn, "✅ 對比連結已複製"));
 els.copyAaBtn.addEventListener("click", () => { if (state.currentReport?.aa_script_tc) copyTextWithFeedback(state.currentReport.aa_script_tc, els.copyAaBtn, "✅ 已複製問 AA"); });
 
-els.setSlotABtn.addEventListener("click", () => { if (state.currentReport) { state.slotA = state.currentReport; updateCompareUI(); showToast(`已設盤 A：${state.currentReport.address.name_tc}`); } });
-els.setSlotBBtn.addEventListener("click", () => { if (state.currentReport) { state.slotB = state.currentReport; updateCompareUI(); showToast(`已設盤 B：${state.currentReport.address.name_tc}`); } });
-els.openCompareNowBtn.addEventListener("click", async () => { await renderCompareTable(); els.compareDrawer.classList.remove("hidden"); });
+els.openCompareNowBtn.addEventListener("click", async () => { await showCompareView(); });
 els.headerCompareBtn.addEventListener("click", async () => {
-  if (state.slotA && state.slotB) { await renderCompareTable(); els.compareDrawer.classList.remove("hidden"); }
+  if (state.slotA && state.slotB) await showCompareView();
   else { els.modeCompareBtn.click(); window.scrollTo({ top: 0, behavior: "smooth" }); }
 });
-els.closeCompareBtn.addEventListener("click", () => els.compareDrawer.classList.add("hidden"));
-els.clearCompareBtn.addEventListener("click", () => { state.slotA = null; state.slotB = null; updateCompareUI(); els.compareDrawer.classList.add("hidden"); });
-els.compareDrawer.addEventListener("click", (e) => { if (e.target === els.compareDrawer) els.compareDrawer.classList.add("hidden"); });
+els.backToSingleBtn.addEventListener("click", () => showSingleView());
+els.swapCompareBtn.addEventListener("click", async () => {
+  if (!state.slotA || !state.slotB) return;
+  const tmp = state.slotA; state.slotA = state.slotB; state.slotB = tmp;
+  updateCompareUI();
+  await renderCompareTable();
+  initOrUpdateCompareMap();
+  try { window.history.replaceState(null, "", buildCompareShareUrl()); } catch {}
+  showToast("🔄 已互換盤 A / 盤 B");
+});
+els.clearCompareBtn.addEventListener("click", () => {
+  state.slotA = null; state.slotB = null;
+  showSingleView();
+  showToast("已清空對比");
+});
 
 els.downloadPdfBtn.addEventListener("click", async () => {
   if (!state.currentReport) return;
