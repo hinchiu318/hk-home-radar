@@ -31,9 +31,10 @@ html, body {
   margin: 0; padding: 0; background: var(--bg); color: var(--ink);
   font-family: "Noto Sans TC", "PingFang HK", "Microsoft JhengHei", system-ui, -apple-system, sans-serif;
   line-height: 1.55; -webkit-font-smoothing: antialiased;
+  overflow-x: clip; max-width: 100%;
 }
 .hidden { display: none !important; }
-.container { max-width: 1180px; margin: 0 auto; padding: 0 16px; }
+.container { max-width: 1180px; margin: 0 auto; padding: 0 16px; width: 100%; }
 
 /* Header */
 .hero-header {
@@ -157,6 +158,7 @@ html, body {
 .card {
   background: var(--surface); border: 1px solid var(--border);
   border-radius: var(--radius); padding: 18px 20px; box-shadow: var(--shadow);
+  min-width: 0; max-width: 100%;
 }
 .card-head-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 10px; }
 .card h3 { margin: 0; font-size: 15.5px; font-weight: 700; }
@@ -246,11 +248,9 @@ html, body {
 .map-legend { display: flex; flex-wrap: wrap; gap: 8px 13px; margin-top: 9px; font-size: 11.5px; color: var(--ink-muted); }
 .map-legend span { display: inline-flex; align-items: center; gap: 5px; }
 .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; }
-.dot-cyan { background: #0ea5e9; }
-.dot-amber { background: #f59e0b; }
-.dot-red { background: #ef4444; }
 .dot-ozp-green { background: #22c55e; }
 .dot-ozp-dev { background: #f97316; }
+.dot-ozp-comm { background: #94a3b8; border: 1.5px dashed #475569; }
 .dot-works { background: #b45309; }
 .dot-route { background: #0284c7; width: 14px; height: 4px; border-radius: 2px; }
 .dot-park { background: #7c3aed; }
@@ -306,6 +306,7 @@ html, body {
 .hub-select {
   font-family: inherit; font-size: 12.5px; font-weight: 600; padding: 6px 8px;
   border-radius: 9px; border: 1px solid #cbd5e1; background: #fff; color: var(--ink);
+  width: 100%; min-width: 0; max-width: 100%;
 }
 .annual-split { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 6px; font-size: 12px; color: #cbd5e1; }
 
@@ -409,6 +410,7 @@ html, body {
 .layer-card {
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
   padding: 16px 18px; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 9px;
+  min-width: 0; max-width: 100%;
 }
 .layer-card.pro-card { border-color: #7dd3fc; }
 .layer-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
@@ -429,7 +431,7 @@ html, body {
 .layer-exp { margin: 0; font-size: 12.5px; color: var(--ink-muted); }
 
 .metrics-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
-.metric-box { background: #f8fafc; border: 1px solid #eef2f6; border-radius: 9px; padding: 7px 9px; }
+.metric-box { background: #f8fafc; border: 1px solid #eef2f6; border-radius: 9px; padding: 7px 9px; min-width: 0; overflow-wrap: anywhere; }
 .metric-box span { display: block; font-size: 10.5px; color: var(--ink-soft); }
 .metric-box strong { display: block; font-size: 12px; color: var(--ink); margin-top: 1px; }
 
@@ -497,21 +499,96 @@ html, body {
   white-space: nowrap;
 }
 
+/* Scroll clearance so sticky compare strip never covers Red Flags */
+#reportView, .exec-grid, #redFlagsCard { scroll-margin-top: 86px; }
+
+/* Collapsible basis & extra works */
+.basis-details { margin-top: 2px; font-size: 11.5px; color: var(--ink-soft); }
+.basis-details summary { cursor: pointer; font-weight: 600; color: #0369a1; display: inline-flex; align-items: center; gap: 4px; list-style: none; }
+.basis-details summary::-webkit-details-marker { display: none; }
+.basis-details p { margin: 5px 0 0; padding: 6px 9px; background: #f0f9ff; border-left: 3px solid #38bdf8; border-radius: 0 7px 7px 0; color: #0c4a6e; line-height: 1.45; }
+
+.more-works { margin-top: 4px; }
+.more-works summary { cursor: pointer; font-size: 11.5px; font-weight: 700; color: #0369a1; padding: 3px 0; }
+
+/* Access ownership tags */
+.access-tag {
+  display: inline-block; font-size: 10.5px; font-weight: 700; padding: 1px 6px;
+  border-radius: 999px; margin-left: 4px; vertical-align: middle;
+}
+.access-public { background: var(--good-bg); color: var(--good-ink); border: 1px solid var(--good-bd); }
+.access-commercial { background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; }
+.access-unverified { background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; }
+.access-specialty { background: var(--mid-bg); color: var(--mid-ink); border: 1px solid var(--mid-bd); }
+
+.elev-bench-note {
+  margin: -2px 0 6px; font-size: 11px; color: #92400e; background: #fffbeb;
+  border: 1px solid #fde68a; border-radius: 7px; padding: 4px 8px;
+}
+
+.app-toast {
+  position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%);
+  z-index: 4500; background: #0f172a; color: #fff; font-size: 13px; font-weight: 700;
+  padding: 9px 16px; border-radius: 999px; box-shadow: 0 12px 32px rgba(15,23,42,0.34);
+  pointer-events: none; max-width: calc(100vw - 32px); text-align: center;
+}
+
+/* Sources links */
+.sources-details a { color: #0369a1; text-decoration: none; font-weight: 600; }
+.sources-details a:hover { text-decoration: underline; }
+
 /* Responsive */
 @media (max-width: 920px) {
   .feature-mini-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .exec-grid, .summary-terrain-grid, .layers-grid { grid-template-columns: 1fr; }
 }
-@media (max-width: 600px) {
-  .hero-header { padding: 18px 0 16px; }
-  .report-header-card { flex-direction: column; }
+@media (max-width: 640px) {
+  .container { padding: 0 12px; }
+  .hero-header { padding: 14px 0 14px; }
+  .brand-row { flex-wrap: wrap; }
+  .compare-strip { padding: 6px 0; }
+  .compare-strip-inner { flex-wrap: nowrap; gap: 6px; }
+  .slot-group { flex: 1; min-width: 0; gap: 4px; flex-wrap: nowrap; overflow: hidden; }
+  .slot-pill { font-size: 11px; padding: 3px 6px; max-width: 42%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .vs-badge { font-size: 10px; }
+  .btn-compare-run { font-size: 11.5px; padding: 5px 10px; white-space: nowrap; flex-shrink: 0; }
+  #reportView, .exec-grid, #redFlagsCard { scroll-margin-top: 56px; }
+
+  .report-header-card { flex-direction: column; min-width: 0; max-width: 100%; }
   .report-actions { width: 100%; }
-  .report-actions button { flex: 1; font-size: 12px; padding: 8px 8px; }
+  .report-actions button { flex: 1 1 calc(50% - 4px); font-size: 12px; padding: 8px 8px; }
   .fit-cols { grid-template-columns: 1fr; }
   .feature-mini-grid { grid-template-columns: 1fr; }
-  .hero-leaflet-box { height: 380px; }
-  .flood-switch { border-right: none; padding-right: 0; }
-  .card, .report-header-card, .pro-section-shell, .redflag-card, .fit-card, .soul-card { padding: 14px; }
+  .dual-hub-row { grid-template-columns: 1fr; }
+  .hero-leaflet-box { height: 360px; }
+  .card, .report-header-card, .pro-section-shell, .redflag-card, .fit-card, .soul-card { padding: 13px; min-width: 0; max-width: 100%; }
+  .card-head-row { flex-wrap: wrap; }
+  .compare-drawer { padding: 8px; }
+  .compare-card { padding: 14px; max-height: 92vh; width: 100%; max-width: 100%; min-width: 0; }
+  .compare-card h3 { font-size: 15.5px; }
+  .compare-actions { flex-wrap: wrap; }
+
+  /* Mobile Compare: Stacked cards (zero horizontal clipping or vertical-char headers!) */
+  .compare-table-wrap { overflow-x: visible; }
+  .compare-table, .compare-table tbody { display: block; width: 100%; }
+  .compare-table thead { display: none; }
+  .compare-table tr {
+    display: block; border: 1px solid var(--border); border-radius: 12px;
+    margin-bottom: 10px; overflow: hidden; background: #fff;
+  }
+  .compare-table td {
+    display: block; width: 100% !important; white-space: normal !important;
+    border-bottom: 1px solid #f1f5f9; padding: 8px 12px; font-size: 13px;
+  }
+  .compare-table td:last-child { border-bottom: none; }
+  .compare-table td.row-label {
+    background: #f1f5f9; color: #0f172a; font-weight: 800; font-size: 12.5px; padding: 7px 12px;
+  }
+  .compare-table td[data-slot]::before {
+    content: attr(data-slot-name);
+    display: block; font-size: 11px; font-weight: 700; color: #0369a1; margin-bottom: 2px;
+  }
+  .compare-table td[data-slot="B"]::before { color: #92400e; }
 }
 @media print {
   .hero-header .search-shell, .hero-header .presets-row, .compare-strip,
