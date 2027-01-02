@@ -1,5 +1,5 @@
 import { downloadHomeReportPdf } from "./pdf_report.js";
-import { clientBuildReport, clientSearchAddresses } from "./client_engine.js";
+import { clientBuildReport, clientEnrichOsm, clientSearchAddresses } from "./client_engine.js";
 
 let modePromise = null;
 function detectClientMode() {
@@ -20,14 +20,26 @@ function detectClientMode() {
   return modePromise;
 }
 
+const LENS_META = {
+  all: { note: "", focus: [] },
+  stroller: { note: "已高亮：交通（無障礙／樓梯／有蓋）、生活配套（公園）、安全（黑雨斷路）、醫療（急症室）。", focus: ["traffic", "amenities", "safety_flood", "medical"] },
+  family: { note: "已高亮：校網／家庭、生活配套（圖書館／康樂）、環境舒適、未來工程。", focus: ["school_family", "amenities", "environment", "future"] },
+  commuter: { note: "已高亮：交通（雙人通勤年成本）、生活配套、未來規劃。", focus: ["traffic", "amenities", "future"] },
+  driver: { note: "已高亮：交通（停車場／EV）、安全（地庫水浸與坡費）、未來道路工程。", focus: ["traffic", "safety_flood", "future"] },
+  active: { note: "已高亮：生活配套（500m 康樂／公園／體育館／泳池／海濱）、環境舒適。", focus: ["amenities", "environment"] },
+};
+
 const state = {
   currentReport: null,
   slotA: null,
   slotB: null,
-  activeHubCode: "CEN",
+  hub1: "CEN",
+  hub2: "",
+  activeLens: "all",
   floodRp: "rp200",
   visibleFac: {
     ozp: true,
+    works: true,
     mtr: true,
     carparks: true,
     lib_sports: true,
@@ -43,6 +55,7 @@ const state = {
   searchTimer: null,
   searchAbort: null,
   lastSearchResults: [],
+  loadSeq: 0,
 };
 
 const els = {
@@ -71,6 +84,9 @@ const els = {
   setSlotBBtn: document.getElementById("setSlotBBtn"),
   downloadPdfBtn: document.getElementById("downloadPdfBtn"),
 
+  lensBar: document.getElementById("lensBar"),
+  lensNote: document.getElementById("lensNote"),
+
   redFlagsCard: document.getElementById("redFlagsCard"),
   redFlagsList: document.getElementById("redFlagsList"),
   suitableForList: document.getElementById("suitableForList"),
@@ -81,6 +97,8 @@ const els = {
   expandMapBtn: document.getElementById("expandMapBtn"),
   mapBasisBar: document.getElementById("mapBasisBar"),
 
+  hub1Select: document.getElementById("hub1Select"),
+  hub2Select: document.getElementById("hub2Select"),
   hubTabs: document.getElementById("hubTabs"),
   annualHero: document.getElementById("annualHero"),
   terrainSub: document.getElementById("terrainSub"),
@@ -94,8 +112,11 @@ const els = {
   tenYearsTitle: document.getElementById("tenYearsTitle"),
   tenYearsText: document.getElementById("tenYearsText"),
 
+  copyAaBtn: document.getElementById("copyAaBtn"),
+  viewingScheduleBar: document.getElementById("viewingScheduleBar"),
   checklistItems: document.getElementById("checklistItems"),
   checklistProgress: document.getElementById("checklistProgress"),
+  officialLinksRow: document.getElementById("officialLinksRow"),
   disclaimerTc: document.getElementById("disclaimerTc"),
   disclaimerEn: document.getElementById("disclaimerEn"),
   sourcesList: document.getElementById("sourcesList"),
@@ -113,6 +134,11 @@ function esc(s) {
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
+}
+
+function safeUrl(u) {
+  const s = String(u || "").trim();
+  return /^https?:\/\//i.test(s) ? s : "";
 }
 
 function closeDropdown() { els.searchDropdown.classList.add("hidden"); els.searchDropdown.innerHTML = ""; }
@@ -233,6 +259,25 @@ function updateFloodOverlay() {
   state.floodOverlay = L.imageOverlay(url, [[lat - dlat, lng - dlng], [lat + dlat, lng + dlng]], { opacity: 0.65, interactive: false }).addTo(state.map);
 }
 
+function renderOsmMapPins(facs) {
+  if (!state.map || !state.facGroups.kindergartens) return;
+  state.facGroups.kindergartens.clearLayers();
+  state.facGroups.clinics_hospitals.clearLayers();
+  (facs.kindergartens || []).forEach((it) => {
+    L.marker([it.lat, it.lng], { icon: makeEmojiIcon("🏫", "fac-pin-kg") })
+      .bindPopup(`<strong>${esc(it.name)}</strong><br/>幼稚園／托兒 · ${it.dist_m}m（約 ${it.walk_min} 分）`)
+      .addTo(state.facGroups.kindergartens);
+  });
+  document.getElementById("cnt-kindergartens").textContent = String((facs.kindergartens || []).length);
+
+  (facs.clinics_hospitals || []).forEach((it) => {
+    L.marker([it.lat, it.lng], { icon: makeEmojiIcon("🏥", "fac-pin-med") })
+      .bindPopup(`<strong>${esc(it.name)}</strong><br/>診所／醫院 · ${it.dist_m}m（約 ${it.walk_min} 分）`)
+      .addTo(state.facGroups.clinics_hospitals);
+  });
+  document.getElementById("cnt-clinics_hospitals").textContent = String((facs.clinics_hospitals || []).length);
+}
+
 function initOrUpdateMap(report) {
   const ctx = report.map_context;
   const [lat, lng] = ctx.center;
@@ -240,10 +285,8 @@ function initOrUpdateMap(report) {
 
   if (!state.map) {
     state.map = L.map("reportMap", {
-      zoomControl: true,
-      scrollWheelZoom: true,
-      minZoom: 11,
-      maxZoom: 19,
+      zoomControl: true, scrollWheelZoom: true,
+      minZoom: 11, maxZoom: 19,
       maxBounds: [[22.10, 113.78], [22.60, 114.50]],
       maxBoundsViscosity: 0.85,
     }).setView([lat, lng], 15);
@@ -271,19 +314,40 @@ function initOrUpdateMap(report) {
   updateFloodOverlay();
   els.mapBasisBar.textContent = ctx.flood_basis_tc || "";
 
-  // OZP statutory zoning polygons
+  // OZP polygons
   const ozpPolys = ctx.ozp_polygons || [];
   ozpPolys.forEach((p) => {
     if (!p.coords || p.coords.length < 3) return;
     const label = p.display_tc || `${p.desc_tc || "法定用途"}（${p.zone}）`;
-    const note = p.note_tc || (p.cat === "green" ? "綠化／休憩（遮景風險較低）" : (p.cat === "cda" || p.cat === "gic" ? "留意未來發展／地盤風險（非預測）" : "法定用途"));
+    const note = p.note_tc || "法定用途";
     L.polygon(p.coords, ozpStyle(p.cat))
       .bindPopup(`<strong>OZP：${esc(label)}</strong><br/>${esc(note)}<br/>距離約 ${p.dist_m}m`)
       .addTo(state.facGroups.ozp);
   });
   document.getElementById("cnt-ozp").textContent = String(ozpPolys.length);
 
-  // Target pin & 300m walking ring
+  // Planned works + live TPB planning applications
+  const works = ctx.planned_works || [];
+  const tpbApps = ctx.tpb_apps || [];
+  let worksCnt = 0;
+  works.forEach((w) => {
+    if (w.lat == null || w.lng == null) return;
+    worksCnt++;
+    const u = safeUrl(w.url);
+    L.marker([w.lat, w.lng], { icon: makeEmojiIcon("🏗️", "fac-pin-works") })
+      .bindPopup(`<strong>${esc(w.name_tc)}</strong><br/>${esc(w.dept)} · ${esc(w.status_tc)}<br/>距離約 ${w.dist_m}m<br/>${u ? `<a href="${esc(u)}" target="_blank" rel="noopener">查看官方工程專頁 ↗</a>` : ""}`)
+      .addTo(state.facGroups.works);
+  });
+  tpbApps.forEach((t) => {
+    if (t.lat == null || t.lng == null) return;
+    worksCnt++;
+    L.marker([t.lat, t.lng], { icon: makeEmojiIcon("📋", "fac-pin-tpb") })
+      .bindPopup(`<strong>城規申請：${esc(t.case_no)}</strong><br/>${esc(t.type_tc)} · ${esc(t.decision)}<br/>${esc(t.use_tc)}<br/><a href="https://www.ozp.tpb.gov.hk/" target="_blank" rel="noopener">查看城規會法定圖則 ↗</a>`)
+      .addTo(state.facGroups.works);
+  });
+  document.getElementById("cnt-works").textContent = String(worksCnt);
+
+  // Target pin & 300m ring
   L.circle([lat, lng], { radius: 300, color: "#0f4c81", weight: 1.5, dashArray: "6 6", fillColor: "#38bdf8", fillOpacity: 0.04 }).addTo(state.mapOverlays);
   L.marker([lat, lng], { icon: makeEmojiIcon("📍", "fac-pin-target"), zIndexOffset: 500 })
     .bindPopup(`<strong>${esc(report.address.name_tc)}</strong><br/>目標地址`).addTo(state.mapOverlays);
@@ -298,7 +362,7 @@ function initOrUpdateMap(report) {
   });
 
   const mtr = ctx.nearest_mtr;
-  if (mtr) {
+  if (mtr && ctx.ped_route_source !== "non_mtr_area") {
     if (ctx.ped_route_coords && ctx.ped_route_coords.length >= 2) {
       L.polyline(ctx.ped_route_coords, { color: "#0284c7", weight: 4.5, opacity: 0.92, lineJoin: "round", lineCap: "round" })
         .bindPopup(`<strong>地政總署 3D 行人建議路線</strong><br/>往港鐵${esc(mtr.name_tc)}站：${mtr.walk_m}m（約 ${mtr.walk_min} 分鐘）`)
@@ -308,8 +372,10 @@ function initOrUpdateMap(report) {
     }
     L.marker([mtr.lat, mtr.lng], { icon: makeEmojiIcon("🚇", "fac-pin-mtr") })
       .bindPopup(`<strong>港鐵${esc(mtr.name_tc)}站</strong><br/>${ctx.ped_route_source === "csdi_3dpn" ? "3D 步行路線" : "估算步行"} ${mtr.walk_m}m（約 ${mtr.walk_min} 分鐘）`).addTo(state.facGroups.mtr);
+    document.getElementById("cnt-mtr").textContent = "1";
+  } else {
+    document.getElementById("cnt-mtr").textContent = "0";
   }
-  document.getElementById("cnt-mtr").textContent = mtr ? "1" : "0";
 
   const addPins = (key, arr, fn) => {
     (arr || []).forEach((it) => fn(it).addTo(state.facGroups[key]));
@@ -319,56 +385,78 @@ function initOrUpdateMap(report) {
     L.marker([cp.lat, cp.lng], { icon: makeEmojiIcon(cp.has_ev ? "⚡" : "🅿️", cp.has_ev ? "fac-pin-ev" : "fac-pin-cp") })
       .bindPopup(`<strong>${esc(cp.name)}</strong><br/>${cp.has_ev ? "⚡ 設電動車充電" : "無充電標記"} · ${cp.vacancy != null ? `空位 ${cp.vacancy}` : "無實時空位"}<br/>${cp.dist_m}m（約 ${cp.walk_min} 分）`)
   );
-  addPins("lib_sports", facs.lib_sports, (it) =>
-    L.marker([it.lat, it.lng], { icon: makeEmojiIcon(it.type === "library" ? "📚" : "🏸", "fac-pin-lib") })
-      .bindPopup(`<strong>${esc(it.name)}</strong><br/>${it.type === "library" ? "公共圖書館" : "體育館"} · ${it.dist_m}m（約 ${it.walk_min} 分）`)
-  );
-  addPins("parks", facs.parks, (it) =>
-    L.marker([it.lat, it.lng], { icon: makeEmojiIcon("🌳", "fac-pin-park") })
-      .bindPopup(`<strong>${esc(it.name)}</strong><br/>公園 · ${it.dist_m}m（約 ${it.walk_min} 分）`)
-  );
+  addPins("lib_sports", facs.lib_sports, (it) => {
+    const icon = it.type === "lib" || it.type === "library" ? "📚" : (it.type === "sp" ? "🏊" : "🏸");
+    const lbl = it.type === "lib" || it.type === "library" ? "康文署圖書館" : (it.type === "sp" ? "康文署泳池" : "康文署體育館");
+    const u = safeUrl(it.url);
+    return L.marker([it.lat, it.lng], { icon: makeEmojiIcon(icon, "fac-pin-lib") })
+      .bindPopup(`<strong>${esc(it.name)}</strong><br/>${lbl} · ${it.dist_m}m（約 ${it.walk_min} 分）${u ? `<br/><a href="${esc(u)}" target="_blank" rel="noopener">康文署場地專頁 ↗</a>` : ""}`);
+  });
+  addPins("parks", facs.parks, (it) => {
+    const icon = it.type === "pet" ? "🐕" : (it.type === "beach" ? "🏖️" : "🌳");
+    const lbl = it.type === "pet" ? "寵物共享公園" : (it.type === "beach" ? "泳灘" : (it.type === "rg" ? "康樂場地" : "公園／花園"));
+    const u = safeUrl(it.url);
+    return L.marker([it.lat, it.lng], { icon: makeEmojiIcon(icon, "fac-pin-park") })
+      .bindPopup(`<strong>${esc(it.name)}</strong><br/>${lbl} · ${it.dist_m}m（約 ${it.walk_min} 分）${u ? `<br/><a href="${esc(u)}" target="_blank" rel="noopener">康文署專頁 ↗</a>` : ""}`);
+  });
   addPins("markets_supermarkets", facs.markets_supermarkets, (it) =>
-    L.marker([it.lat, it.lng], { icon: makeEmojiIcon(it.type === "market" ? "🥬" : "🛒", "fac-pin-mkt") })
-      .bindPopup(`<strong>${esc(it.name)}</strong><br/>${it.type === "market" ? "街市" : "超市"} · ${it.dist_m}m（約 ${it.walk_min} 分）`)
+    L.marker([it.lat, it.lng], { icon: makeEmojiIcon(it.type === "mkt" || it.type === "market" ? "🥬" : "🛒", "fac-pin-mkt") })
+      .bindPopup(`<strong>${esc(it.name)}</strong><br/>${it.type === "mkt" || it.type === "market" ? "食環署公眾街市" : "超市"} · ${it.dist_m}m（約 ${it.walk_min} 分）`)
   );
-  addPins("kindergartens", facs.kindergartens, (it) =>
-    L.marker([it.lat, it.lng], { icon: makeEmojiIcon("🏫", "fac-pin-kg") })
-      .bindPopup(`<strong>${esc(it.name)}</strong><br/>幼稚園／托兒 · ${it.dist_m}m（約 ${it.walk_min} 分）`)
-  );
-  addPins("clinics_hospitals", facs.clinics_hospitals, (it) =>
-    L.marker([it.lat, it.lng], { icon: makeEmojiIcon("🏥", "fac-pin-med") })
-      .bindPopup(`<strong>${esc(it.name)}</strong><br/>診所／醫院 · ${it.dist_m}m（約 ${it.walk_min} 分）`)
-  );
+  renderOsmMapPins(facs);
 
   setTimeout(() => state.map.invalidateSize(), 120);
 }
 
+function getHouseholdCommute(report, h1Code = state.hub1, h2Code = state.hub2) {
+  const tr = (report?.layers || []).find((l) => l.id === "traffic");
+  const hubs = tr?.commute_hubs || tr?.commute_annual || [];
+  const a = hubs.find((x) => x.dest_code === h1Code) || hubs[0] || null;
+  const b = h2Code ? (hubs.find((x) => x.dest_code === h2Code) || null) : null;
+  if (!a) return null;
+  const totHrs = a.annual_hours + (b ? b.annual_hours : 0);
+  const totDays = +(totHrs / 24).toFixed(1);
+  const totFare = (a.annual_fare_hkd != null ? a.annual_fare_hkd : 0) + (b && b.annual_fare_hkd != null ? b.annual_fare_hkd : 0);
+  return { a, b, totHrs, totDays, totFare: totFare > 0 ? totFare : null };
+}
+
 function renderAnnualCommute(trafficLayer) {
-  const list = trafficLayer.commute_annual || [];
-  if (!list.length) {
+  const hubs = trafficLayer.commute_hubs || trafficLayer.commute_annual || [];
+  if (!hubs.length) {
+    els.hub1Select.innerHTML = "";
+    els.hub2Select.innerHTML = "";
     els.hubTabs.innerHTML = "";
     els.annualHero.innerHTML = `<div class="annual-sub">暫未有通勤年成本資料。</div>`;
     return;
   }
-  const active = list.find((x) => x.dest_code === state.activeHubCode) || list[0];
-  state.activeHubCode = active.dest_code;
+  if (!hubs.some((x) => x.dest_code === state.hub1)) state.hub1 = hubs[0].dest_code;
 
-  els.hubTabs.innerHTML = list.map((x) =>
-    `<button type="button" class="hub-tab ${x.dest_code === active.dest_code ? "active" : ""}" data-code="${x.dest_code}">返${esc(x.dest)}</button>`
+  els.hub1Select.innerHTML = hubs.map((x) => `<option value="${x.dest_code}" ${x.dest_code === state.hub1 ? "selected" : ""}>返${esc(x.dest)}（${x.one_way_min}分）</option>`).join("");
+  els.hub2Select.innerHTML = `<option value="" ${!state.hub2 ? "selected" : ""}>無（單人計算）</option>` +
+    hubs.map((x) => `<option value="${x.dest_code}" ${x.dest_code === state.hub2 ? "selected" : ""}>返${esc(x.dest)}（${x.one_way_min}分）</option>`).join("");
+
+  const quick = hubs.filter((x) => ["CEN", "ADM", "KWT", "TST", "UNI", "AIR"].includes(x.dest_code));
+  els.hubTabs.innerHTML = quick.map((x) =>
+    `<button type="button" class="hub-tab ${x.dest_code === state.hub1 ? "active" : ""}" data-code="${x.dest_code}">返${esc(x.dest)}</button>`
   ).join("");
   els.hubTabs.querySelectorAll(".hub-tab").forEach((btn) => {
     btn.addEventListener("click", () => {
-      state.activeHubCode = btn.dataset.code;
+      state.hub1 = btn.dataset.code;
       renderAnnualCommute(trafficLayer);
+      if (state.currentReport) syncUrlFromReport(state.currentReport);
     });
   });
 
-  const fareTxt = active.annual_fare_hkd != null
-    ? `港鐵八達通年費估算 ≈ HK$${active.annual_fare_hkd.toLocaleString()}（單程 $${active.single_fare_hkd.toFixed(1)}）`
-    : "港鐵車費暫未有提供";
+  const hh = getHouseholdCommute(state.currentReport, state.hub1, state.hub2);
+  if (!hh) return;
+  const railNote = hh.a.rail_only ? "（非港鐵區：僅計抵港鐵站後車程）" : "";
+  const fareTxt = hh.totFare != null ? `${hh.b ? "兩人合計" : "港鐵"}八達通年費估算 ≈ HK$${hh.totFare.toLocaleString()}` : "港鐵車費暫未有提供";
+  const splitHtml = hh.b
+    ? `<div class="annual-split"><span>👤 返${esc(hh.a.dest)}：${hh.a.annual_hours}h（${hh.a.annual_days}日 · 單程 ${hh.a.one_way_min}分）</span><span>👥 返${esc(hh.b.dest)}：${hh.b.annual_hours}h（${hh.b.annual_days}日 · 單程 ${hh.b.one_way_min}分）</span></div>`
+    : `<div class="annual-sub">返${esc(hh.a.dest)}每日來回約 <strong>${hh.a.daily_roundtrip_min} 分鐘</strong>（單程 ${hh.a.one_way_min} 分鐘 · 轉 ${hh.a.transfers} 次）${railNote}</div>`;
   els.annualHero.innerHTML = `
-    <div class="annual-big">一年約 ${active.annual_hours} 小時 ≈ ${active.annual_days} 日</div>
-    <div class="annual-sub">返${esc(active.dest)}每日來回約 <strong>${active.daily_roundtrip_min} 分鐘</strong>（單程 ${active.one_way_min} 分鐘 · 轉 ${active.transfers} 次）</div>
+    <div class="annual-big">${hh.b ? "兩人夾埋 " : ""}一年約 ${hh.totHrs} 小時 ≈ ${hh.totDays} 日</div>
+    ${splitHtml}
     <div class="annual-fare">${fareTxt}</div>`;
 }
 
@@ -377,6 +465,18 @@ function renderElevationChart(trafficLayer) {
   const pts = prof.profile || [];
   const mtr = (trafficLayer.nearest_mtr || [])[0];
   const is3dpn = prof.source === "csdi_3dpn";
+  const isNonMtr = prof.source === "non_mtr_area";
+
+  if (isNonMtr) {
+    els.terrainSub.textContent = `最近港鐵${mtr ? mtr.name_tc + "站（直線 " + (mtr.straight_m / 1000).toFixed(1) + "km）" : ""} · 非港鐵步行區，不作跨區步行爬升估算`;
+    els.elevationChartWrap.innerHTML = `<div class="muted" style="padding: 18px 8px; text-align:center;">🚌 此地址屬巴士／小巴／渡輪接駁社區，請參考下方交通層巴士及小巴路線數目。</div>`;
+    els.walkBadgesRow.innerHTML = `<span class="walk-pill info">ℹ️ 已自動保護：不計算跨海／超遠步行爬升</span>`;
+    els.walkRouteNote.textContent = "";
+    els.painVerdictBar.className = "pain-verdict-bar mid";
+    els.painVerdictBar.textContent = prof.terrain_label_tc || "非港鐵步行範圍";
+    return;
+  }
+
   els.terrainSub.textContent = mtr
     ? `屋苑 → 港鐵${mtr.name_tc}站（${mtr.walk_m}m / ${mtr.walk_min} 分鐘）· ${is3dpn ? "CSDI 3D 行人網絡（藍色虛線＝扶手梯／升降機）" : "LiDAR 裸地估算，未計天橋／電梯"}`
     : "";
@@ -422,7 +522,6 @@ function renderElevationChart(trafficLayer) {
       </svg>`;
   }
 
-  // Walkin' HK badges
   if (is3dpn) {
     const badges = [];
     const cov = prof.covered_pct ?? 0;
@@ -430,19 +529,12 @@ function renderElevationChart(trafficLayer) {
     const st = prof.stairs_count ?? 0;
     badges.push(`<span class="walk-pill ${st >= 3 ? "warn" : (st >= 1 ? "info" : "ok")}">🪜 樓梯 ${st} 段</span>`);
     const es = prof.escalator_count ?? 0, li = prof.lift_count ?? 0;
-    if (es > 0 || li > 0) {
-      badges.push(`<span class="walk-pill ok">🎢 扶手梯 ${es} · 🛗 升降機 ${li}</span>`);
-    }
+    if (es > 0 || li > 0) badges.push(`<span class="walk-pill ok">🎢 扶手梯 ${es} · 🛗 升降機 ${li}</span>`);
     const bf = prof.barrier_free || {};
-    if (bf.available === true) {
-      badges.push(`<span class="walk-pill ${bf.detour_m <= 150 ? "ok" : "warn"}">♿ 無障礙路線：${bf.walk_m}m（${bf.walk_min}分）</span>`);
-    } else if (bf.available === false) {
-      badges.push(`<span class="walk-pill warn">♿ 官方未見全段無障礙</span>`);
-    }
+    if (bf.available === true) badges.push(`<span class="walk-pill ${bf.detour_m <= 150 ? "ok" : "warn"}">♿ 無障礙路線：${bf.walk_m}m（${bf.walk_min}分）</span>`);
+    else if (bf.available === false) badges.push(`<span class="walk-pill warn">♿ 官方未見全段無障礙</span>`);
     els.walkBadgesRow.innerHTML = badges.join("");
-    els.walkRouteNote.textContent = (prof.route_highlights && prof.route_highlights.length)
-      ? `經：${prof.route_highlights.join(" → ")}`
-      : "";
+    els.walkRouteNote.textContent = (prof.route_highlights && prof.route_highlights.length) ? `經：${prof.route_highlights.join(" → ")}` : "";
   } else {
     els.walkBadgesRow.innerHTML = `<span class="walk-pill info">ℹ️ 3D 行人網絡未覆蓋此點，回退 LiDAR 估算</span>`;
     els.walkRouteNote.textContent = "";
@@ -468,27 +560,66 @@ function renderElevationChart(trafficLayer) {
 
 function buildLayerCardHtml(layer, num) {
   const isPro = layer.group === "pro";
+  const lens = LENS_META[state.activeLens] || LENS_META.all;
+  const lensCls = lens.focus.length ? (lens.focus.includes(layer.id) ? "lens-focus" : "lens-dim") : "";
   const metricsHtml = (layer.metrics || []).map((m) => `<div class="metric-box"><span>${esc(m.label)}</span><strong>${esc(m.value)}</strong></div>`).join("");
   let extra = "";
   if (layer.extra_note) extra += `<div class="est-note">${esc(layer.extra_note)}</div>`;
+
+  // Layer 2: Official LCSD recreational livability strip
+  if (layer.id === "amenities" && layer.recreation_livability) {
+    const rec = layer.recreation_livability;
+    extra += `<div class="rec-strip"><span>🏃 500m 康樂：${rec.rec_500m} 處</span><span>🌳 1km：${rec.rec_1000m} 處</span>${rec.ozp_green_ratio_pct != null ? `<span>🗺️ 法定綠化／休憩：約 ${rec.ozp_green_ratio_pct}%</span>` : ""}</div>`;
+  }
+
+  // Layer 6: Climate + exact CEDD SLOPE_NO chips
   if (layer.id === "safety_flood") {
     extra += `<div class="climate-strip">
       <div class="climate-cell"><span>現況 50 年潮位</span><strong>${layer.present_50_mpd} mPD</strong></div>
       <div class="climate-cell"><span>2050 情境 (SSP2-4.5)</span><strong>${layer.proj_2050_mpd} mPD</strong></div>
       <div class="climate-cell"><span>2100 情境 (SSP5-8.5)</span><strong>${layer.proj_2100_mpd} mPD</strong></div>
     </div>`;
+    const sItems = layer.slopes50?.items || [];
+    if (sItems.length) {
+      extra += `<div class="slope-list">${sItems.map((s) => `<span class="slope-chip ${s.is_private ? "priv" : ""}">${esc(s.slope_no)} · ${s.dist_m ?? "--"}m · ${s.is_private ? "疑私人坡費" : "政府負責"}</span>`).join("")}</div>`;
+    }
   }
+
   if (layer.id === "medical" && layer.hospitals && layer.hospitals.length > 1) {
     const h2 = layer.hospitals[1];
     extra += `<div class="est-note">第二近急症室：${esc(h2.name_tc)}（估算車程 ${h2.drive_min} 分鐘，第 4–5 類 ${esc(h2.t45p50 || "未有提供")}）</div>`;
   }
-  if (layer.id === "future" && layer.projects && layer.projects.length > 0) {
-    extra += `<ul class="extra-list">${layer.projects.map((p) => `<li><strong>${esc(p.name_tc)}</strong>（約 ${p.dist_m}m · ${esc(p.status_tc)}）</li>`).join("")}</ul>`;
+
+  // Layer 8: TPB planning apps + Official planned works with department, code & verified links
+  if (layer.id === "future") {
+    const tpb = layer.tpb_apps || [];
+    const works = layer.projects || [];
+    if (tpb.length) {
+      extra += `<div class="works-list">${tpb.slice(0, 3).map((t) => `
+        <div class="work-item tpb">
+          <div class="work-item-head"><strong>📋 ${esc(t.case_no)}（${esc(t.type_tc)}）</strong><span class="work-dept">${esc(t.decision)}</span></div>
+          <div class="work-item-meta">${t.dist_m != null ? `距離約 ${t.dist_m}m · ` : ""}${esc(t.ozp_plan_no)}${t.decision_date ? ` · ${esc(t.decision_date)}` : ""}</div>
+          <div class="work-item-note">${esc(t.use_tc)}</div>
+          <a class="work-link" href="https://www.ozp.tpb.gov.hk/" target="_blank" rel="noopener">城規會法定圖則查詢 ↗</a>
+        </div>`).join("")}</div>`;
+    }
+    if (works.length) {
+      extra += `<div class="works-list">${works.slice(0, 5).map((p) => {
+        const u = safeUrl(p.url);
+        return `<div class="work-item">
+          <div class="work-item-head"><strong>🏗️ ${esc(p.name_tc)}</strong><span class="work-dept">${esc(p.dept || p.category_tc)}</span></div>
+          <div class="work-item-meta">${p.code ? `編號 ${esc(p.code)} · ` : ""}約 ${p.dist_m}m · ${esc(p.status_tc)}</div>
+          ${p.note_tc ? `<div class="work-item-note">${esc(p.note_tc)}</div>` : ""}
+          ${u ? `<a class="work-link" href="${esc(u)}" target="_blank" rel="noopener">查看官方工程專頁 ↗</a>` : ""}
+        </div>`;
+      }).join("")}</div>`;
+    }
   }
+
   if (layer.basis_tc) extra += `<div class="basis-box"><strong>數據基準：</strong>${esc(layer.basis_tc)}</div>`;
   if (layer.is_estimate) extra += `<div class="est-note">* 標示「估算」項目按公開地圖／直線推算，並非實測數據。</div>`;
 
-  return `<article class="layer-card ${isPro ? "pro-card" : ""}">
+  return `<article class="layer-card ${isPro ? "pro-card" : ""} ${lensCls}" data-layer-id="${esc(layer.id)}">
     <div class="layer-head">
       <div class="layer-title-group"><span class="layer-num">${num}</span><h3>${esc(layer.title_tc)}</h3></div>
       <span class="badge badge-${esc(layer.level)}">${esc(layer.badge_tc)}</span>
@@ -498,6 +629,24 @@ function buildLayerCardHtml(layer, num) {
     <div class="metrics-grid">${metricsHtml}</div>
     ${extra}
   </article>`;
+}
+
+function renderLayersOnly(report) {
+  const dHtml = [], pHtml = [];
+  report.layers.forEach((l, i) => {
+    const h = buildLayerCardHtml(l, i + 1);
+    if (l.group === "pro") pHtml.push(h); else dHtml.push(h);
+  });
+  els.dailyLayersGrid.innerHTML = dHtml.join("");
+  els.proLayersGrid.innerHTML = pHtml.join("");
+}
+
+function applyLensUI() {
+  document.querySelectorAll(".lens-pill").forEach((b) => b.classList.toggle("active", b.dataset.lens === state.activeLens));
+  const meta = LENS_META[state.activeLens] || LENS_META.all;
+  if (meta.note) { els.lensNote.textContent = meta.note; els.lensNote.classList.remove("hidden"); }
+  else { els.lensNote.classList.add("hidden"); els.lensNote.textContent = ""; }
+  if (state.currentReport) renderLayersOnly(state.currentReport);
 }
 
 function renderChecklist(items) {
@@ -539,31 +688,41 @@ function renderCompareTable() {
     return;
   }
   const gl = (r, id) => r.layers.find((l) => l.id === id) || {};
-  const cenOf = (r) => (gl(r, "traffic").commute_annual || []).find((x) => x.dest_code === "CEN") || {};
+  const hhA = getHouseholdCommute(A, state.hub1, state.hub2);
+  const hhB = getHouseholdCommute(B, state.hub1, state.hub2);
+  const hhLabel = state.hub2 ? `家庭雙通勤（返${hhA?.a?.dest || state.hub1}＋${hhA?.b?.dest || state.hub2}）` : `返${hhA?.a?.dest || state.hub1}年時間`;
   const flRank = { low: 0, mid: 1, high: 2 };
+
   const rows = [
+    { lbl: "紅旗數目", val: (r) => `${(r.red_flags || []).length} 個`, score: (r) => (r.red_flags || []).length, dir: "min", tag: "紅旗較少" },
     {
-      lbl: "紅旗數目",
-      val: (r) => `${(r.red_flags || []).length} 個`,
-      score: (r) => (r.red_flags || []).length,
-      dir: "min", tag: "紅旗較少",
+      lbl: hhLabel,
+      val: (r) => { const h = getHouseholdCommute(r, state.hub1, state.hub2); return h ? `${h.totHrs}h/年（≈${h.totDays}日）` : "—"; },
+      score: (r) => getHouseholdCommute(r, state.hub1, state.hub2)?.totHrs ?? null,
+      dir: "min", tag: "通勤較短",
     },
     {
-      lbl: "返中環年時間（估算）",
-      val: (r) => cenOf(r).annual_hours != null ? `${cenOf(r).annual_hours}h（≈${cenOf(r).annual_days}日）` : "—",
-      score: (r) => cenOf(r).annual_hours,
-      dir: "min", tag: "車程較短",
+      lbl: "10 年通勤差（估算）",
+      val: (r) => {
+        if (!hhA || !hhB) return "—";
+        const diff = Math.round(Math.abs(hhA.totDays - hhB.totDays) * 10);
+        if (diff === 0) return "相若";
+        const isShorter = (r === A && hhA.totDays < hhB.totDays) || (r === B && hhB.totDays < hhA.totDays);
+        return isShorter ? `十年慳約 ${diff} 日人生` : `十年多約 ${diff} 日通勤`;
+      },
+      score: () => null,
     },
     {
-      lbl: "返中環八達通年費",
-      val: (r) => cenOf(r).annual_fare_hkd != null ? `HK$${cenOf(r).annual_fare_hkd.toLocaleString()}` : "—",
-      score: (r) => cenOf(r).annual_fare_hkd,
+      lbl: "年度港鐵八達通車費",
+      val: (r) => { const h = getHouseholdCommute(r, state.hub1, state.hub2); return h?.totFare != null ? `HK$${h.totFare.toLocaleString()}` : "—"; },
+      score: (r) => getHouseholdCommute(r, state.hub1, state.hub2)?.totFare ?? null,
       dir: "min", tag: "車費較平",
     },
     {
       lbl: "港鐵步程爬升（痛苦指數）",
       val: (r) => {
         const p = gl(r, "traffic").elevation_profile || {};
+        if (p.source === "non_mtr_area") return "非港鐵步行區";
         if (p.source === "csdi_3dpn") return `室外爬升 ${p.max_climb_m.toFixed(0)}m · 樓梯 ${p.stairs_count} 段（有蓋 ${p.covered_pct}%）`;
         return p.max_climb_m != null ? `${p.max_climb_m.toFixed(0)}m（${p.terrain_label_tc}）` : "—";
       },
@@ -571,10 +730,10 @@ function renderCompareTable() {
       dir: "min", tag: "較少爬升",
     },
     {
-      lbl: "步行有蓋／室內比例",
-      val: (r) => { const p = gl(r, "traffic").elevation_profile || {}; return p.covered_pct != null ? `${p.covered_pct}%` : "—"; },
-      score: (r) => (gl(r, "traffic").elevation_profile || {}).covered_pct,
-      dir: "max", tag: "有蓋較多",
+      lbl: "500m 官方康樂設施 (LCSD)",
+      val: (r) => { const rec = gl(r, "amenities").recreation_livability || {}; return rec.rec_500m != null ? `${rec.rec_500m} 處（1km: ${rec.rec_1000m}）` : "—"; },
+      score: (r) => (gl(r, "amenities").recreation_livability || {}).rec_500m ?? null,
+      dir: "max", tag: "康樂較多",
     },
     {
       lbl: "800m 停車場／EV",
@@ -583,21 +742,9 @@ function renderCompareTable() {
       dir: "max", tag: "車位較多",
     },
     {
-      lbl: "300m 日常生活圈",
-      val: (r) => gl(r, "amenities").essentials_300m != null ? `${gl(r, "amenities").essentials_300m} 處` : "—",
-      score: (r) => gl(r, "amenities").essentials_300m,
-      dir: "max", tag: "補給較密",
-    },
-    {
       lbl: "小／中學校網",
       val: (r) => { const p = gl(r, "school_family").poa || {}; return p.net_code ? `小 ${p.net_code} / 中 ${p.secondary ? p.secondary.code : "—"}` : "—"; },
       score: () => null,
-    },
-    {
-      lbl: "24h 環境壓力",
-      val: (r) => gl(r, "environment").badge_tc || "—",
-      score: (r) => gl(r, "environment").stress_score,
-      dir: "min", tag: "干擾源較少",
     },
     {
       lbl: "水浸風險／地勢 mPD",
@@ -618,15 +765,10 @@ function renderCompareTable() {
       dir: "min", tag: "急症較近",
     },
     {
-      lbl: "OZP 200m 留意用途",
-      val: (r) => {
-        const o = gl(r, "future").ozp || {};
-        if (!o.available) return "—";
-        const lbls = o.dev_risk_labels_tc || o.dev_risk_zones || [];
-        return lbls.length ? lbls.slice(0, 2).join("、") : "無";
-      },
-      score: (r) => (gl(r, "future").ozp || {}).available ? (gl(r, "future").ozp.dev_risk_zones || []).length : null,
-      dir: "min", tag: "留意地段較少",
+      lbl: "250m 城規申請 / 官方工程",
+      val: (r) => { const f = gl(r, "future"); return `${(f.tpb_apps || []).length} 宗申請 / ${(f.projects || []).length} 項工程`; },
+      score: (r) => ((gl(r, "future").tpb_apps || []).length * 10) + (gl(r, "future").projects || []).length,
+      dir: "min", tag: "工程較少",
     },
   ];
 
@@ -660,48 +802,94 @@ function renderReport(report) {
   els.repCoords.textContent = `${report.address.lat.toFixed(5)}, ${report.address.lng.toFixed(5)}`;
   els.repGenTime.textContent = report.generated_at;
 
-  // Red Flags (Feature H)
+  // Red Flags
   const rfs = report.red_flags || [];
   els.redFlagsCard.classList.toggle("clean", rfs.length === 0);
-  if (rfs.length === 0) {
-    els.redFlagsList.innerHTML = `<p class="rf-clean-msg">✅ ${esc(report.no_red_flags_tc)}</p>`;
-  } else {
-    els.redFlagsList.innerHTML = rfs.map((rf) =>
-      `<div class="rf-item tone-${esc(rf.tone)}"><strong>${esc(rf.title)}</strong><span>${esc(rf.text)}</span></div>`
-    ).join("");
-  }
+  els.redFlagsList.innerHTML = rfs.length === 0
+    ? `<p class="rf-clean-msg">✅ ${esc(report.no_red_flags_tc)}</p>`
+    : rfs.map((rf) => `<div class="rf-item tone-${esc(rf.tone)}"><strong>${esc(rf.title)}</strong><span>${esc(rf.text)}</span></div>`).join("");
 
-  // Persona Fit (Feature I)
+  // Persona Fit
   const fit = report.persona_fit || {};
   els.suitableForList.innerHTML = (fit.suitable_for || []).map((t) => `<li>${esc(t)}</li>`).join("");
   els.thinkTwiceList.innerHTML = (fit.think_twice_for || []).map((t) => `<li>${esc(t)}</li>`).join("");
 
-  // Annual Commute & Elevation (Features A + J)
+  // Dual Commute & Elevation
   const trafficLayer = report.layers.find((l) => l.id === "traffic");
   renderAnnualCommute(trafficLayer);
   renderElevationChart(trafficLayer);
 
-  // 8 Layers (1-5 daily, 6-8 pro)
-  const dHtml = [], pHtml = [];
-  report.layers.forEach((l, i) => {
-    const h = buildLayerCardHtml(l, i + 1);
-    if (l.group === "pro") pHtml.push(h); else dHtml.push(h);
-  });
-  els.dailyLayersGrid.innerHTML = dHtml.join("");
-  els.proLayersGrid.innerHTML = pHtml.join("");
+  renderLayersOnly(report);
 
-  // Ten Years Prompt (Feature L)
   const ty = report.ten_years_prompt || {};
   els.tenYearsTitle.textContent = ty.title_tc || "十年後嘅你，仲覺得呢度啱住嗎？";
   els.tenYearsText.textContent = ty.text_tc || "";
 
+  els.viewingScheduleBar.textContent = `🕒 ${report.viewing_schedule_tc || "建議平日早晚及下午 3–5 時親身睇樓。"}`;
   renderChecklist(report.checklist || []);
+  els.officialLinksRow.innerHTML = (report.official_links || []).map((lk) => {
+    const u = safeUrl(lk.url);
+    return u ? `<a class="official-link-pill" href="${esc(u)}" target="_blank" rel="noopener"><span>${esc(lk.label_tc)} ↗</span><small>${esc(lk.desc_tc || "")}</small></a>` : "";
+  }).join("");
+
   els.disclaimerTc.textContent = report.disclaimer_tc;
   els.disclaimerEn.textContent = report.disclaimer_en;
   els.sourcesList.innerHTML = (report.sources || []).map((s) => `<li>${esc(s)}</li>`).join("");
 
   initOrUpdateMap(report);
   updateCompareUI();
+}
+
+function applyOsmPatch(report, patch, seq) {
+  if (seq !== state.loadSeq || state.currentReport !== report) return;
+  if (patch.environment_layer) {
+    const idx = report.layers.findIndex((l) => l.id === "environment");
+    if (idx >= 0) report.layers[idx] = patch.environment_layer;
+  }
+  const ap = patch.amenities_patch;
+  if (ap) {
+    const l2 = report.layers.find((l) => l.id === "amenities");
+    if (l2) {
+      l2.essentials_300m = ap.essentials_300m;
+      const m = (l2.metrics || []).find((x) => x.label.includes("300m"));
+      if (m) m.value = ap.essentials_label;
+    }
+    const l3 = report.layers.find((l) => l.id === "school_family");
+    if (l3 && ap.kindergartens?.length) {
+      const m = (l3.metrics || []).find((x) => x.label.includes("幼稚園"));
+      if (m) m.value = `${ap.kindergartens[0].name}（${ap.kindergartens[0].dist_m}m）`;
+    }
+    const l5 = report.layers.find((l) => l.id === "building_community");
+    if (l5) {
+      const dl = ap.buildings_100m >= 14 ? "高密度市區" : (ap.buildings_100m >= 7 ? "中等密度" : "低／中密度");
+      const m = (l5.metrics || []).find((x) => x.label.includes("建築密度"));
+      if (m) m.value = `${ap.buildings_100m} 幢（${dl}）`;
+    }
+    const l6 = report.layers.find((l) => l.id === "safety_flood");
+    if (l6) {
+      const m = (l6.metrics || []).find((x) => x.label.includes("河道"));
+      if (m) m.value = `${ap.min_waterway_m || ">500"}m / ${ap.min_coast_m || ">500"}m`;
+    }
+    const l7 = report.layers.find((l) => l.id === "medical");
+    if (l7 && ap.clinics_hospitals?.length) {
+      const m = (l7.metrics || []).find((x) => x.label.includes("診所"));
+      if (m) m.value = `${ap.clinics_hospitals[0].name}（${ap.clinics_hospitals[0].dist_m}m）`;
+    }
+    report.map_context.facilities.kindergartens = ap.kindergartens || [];
+    report.map_context.facilities.clinics_hospitals = ap.clinics_hospitals || [];
+    renderOsmMapPins(report.map_context.facilities);
+  }
+  if (patch.viewing_schedule_tc) {
+    report.viewing_schedule_tc = patch.viewing_schedule_tc;
+    els.viewingScheduleBar.textContent = `🕒 ${patch.viewing_schedule_tc}`;
+  }
+  if ((patch.stress_score || 0) >= 4 && !report.red_flags.some((r) => r.title.includes("噪音"))) {
+    report.red_flags.unshift({ tone: "high", title: "24 小時噪音／空氣壓力偏高", text: patch.environment_layer.headline_tc });
+    report.red_flags = report.red_flags.slice(0, 4);
+    els.redFlagsCard.classList.remove("clean");
+    els.redFlagsList.innerHTML = report.red_flags.map((rf) => `<div class="rf-item tone-${esc(rf.tone)}"><strong>${esc(rf.title)}</strong><span>${esc(rf.text)}</span></div>`).join("");
+  }
+  renderLayersOnly(report);
 }
 
 function syncUrlFromReport(report) {
@@ -711,8 +899,9 @@ function syncUrlFromReport(report) {
   p.set("lng", String(report.address.lng));
   p.set("name", report.address.name_tc || "");
   if (report.address.sub_tc) p.set("sub", report.address.sub_tc);
-  const newUrl = `${window.location.pathname}?${p.toString()}`;
-  try { window.history.replaceState(null, "", newUrl); } catch {}
+  if (state.hub1 && state.hub1 !== "CEN") p.set("hub1", state.hub1);
+  if (state.hub2) p.set("hub2", state.hub2);
+  try { window.history.replaceState(null, "", `${window.location.pathname}?${p.toString()}`); } catch {}
 }
 
 function buildCompareShareUrl() {
@@ -724,6 +913,8 @@ function buildCompareShareUrl() {
   if (A.address.sub_tc) p.set("a_sub", A.address.sub_tc);
   p.set("b_lat", String(B.address.lat)); p.set("b_lng", String(B.address.lng)); p.set("b_name", B.address.name_tc || "");
   if (B.address.sub_tc) p.set("b_sub", B.address.sub_tc);
+  if (state.hub1) p.set("hub1", state.hub1);
+  if (state.hub2) p.set("hub2", state.hub2);
   return `${window.location.origin}${window.location.pathname}?${p.toString()}`;
 }
 
@@ -731,10 +922,10 @@ async function copyTextWithFeedback(text, btn, okLabel) {
   const old = btn.textContent;
   try {
     if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text);
-    else window.prompt("複製以下連結：", text);
+    else window.prompt("複製以下內容：", text);
     btn.textContent = okLabel;
   } catch {
-    window.prompt("複製以下連結：", text);
+    window.prompt("複製以下內容：", text);
     btn.textContent = okLabel;
   }
   setTimeout(() => { btn.textContent = old; }, 2000);
@@ -749,23 +940,40 @@ async function fetchReportData(lat, lng, name, sub) {
   return data;
 }
 
+async function loadOsmAsync(report, seq) {
+  if (!report?.osm_pending) return;
+  try {
+    const useClient = await detectClientMode();
+    const { lat, lng } = report.address;
+    const patch = useClient
+      ? await clientEnrichOsm(lat, lng)
+      : await fetch(`/api/osm?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}`).then((r) => r.ok ? r.json() : null);
+    if (patch) applyOsmPatch(report, patch, seq);
+  } catch {}
+}
+
 async function loadReport(lat, lng, name, sub, { scroll = true, updateUrl = true } = {}) {
   clearError();
+  const seq = ++state.loadSeq;
   els.loadingBanner.classList.remove("hidden");
   try {
     const data = await fetchReportData(lat, lng, name, sub);
+    if (seq !== state.loadSeq) return;
     renderReport(data);
     if (updateUrl) syncUrlFromReport(data);
     if (scroll) els.reportView.scrollIntoView({ behavior: "smooth", block: "start" });
+    loadOsmAsync(data, seq);
   } catch (err) {
-    showError(`分析失敗：${err.message}`);
+    if (seq === state.loadSeq) showError(`分析失敗：${err.message}`);
   } finally {
-    els.loadingBanner.classList.add("hidden");
+    if (seq === state.loadSeq) els.loadingBanner.classList.add("hidden");
   }
 }
 
 async function initFromUrl() {
   const p = new URLSearchParams(window.location.search);
+  if (p.get("hub1")) state.hub1 = p.get("hub1").toUpperCase();
+  if (p.get("hub2")) state.hub2 = p.get("hub2").toUpperCase();
   const inHk = (la, lo) => Number.isFinite(la) && Number.isFinite(lo) && la >= 22.14 && la <= 22.58 && lo >= 113.81 && lo <= 114.45;
   if (p.get("compare") === "1") {
     const aLat = Number(p.get("a_lat")), aLng = Number(p.get("a_lng"));
@@ -799,7 +1007,21 @@ async function initFromUrl() {
   }
 }
 
-// Map toggles
+// Event bindings
+els.hub1Select.addEventListener("change", () => {
+  state.hub1 = els.hub1Select.value;
+  const tr = state.currentReport?.layers?.find((l) => l.id === "traffic");
+  if (tr) { renderAnnualCommute(tr); syncUrlFromReport(state.currentReport); }
+});
+els.hub2Select.addEventListener("change", () => {
+  state.hub2 = els.hub2Select.value;
+  const tr = state.currentReport?.layers?.find((l) => l.id === "traffic");
+  if (tr) { renderAnnualCommute(tr); syncUrlFromReport(state.currentReport); }
+});
+document.querySelectorAll(".lens-pill").forEach((btn) => {
+  btn.addEventListener("click", () => { state.activeLens = btn.dataset.lens; applyLensUI(); });
+});
+
 document.querySelectorAll(".flood-opt").forEach((btn) => {
   btn.addEventListener("click", () => {
     state.floodRp = btn.dataset.rp;
@@ -829,7 +1051,6 @@ els.expandMapBtn.addEventListener("click", () => {
   setTimeout(() => { if (state.map) state.map.invalidateSize(); }, 120);
 });
 
-// Share Links (Feature: Deep-link URL)
 els.shareLinkBtn.addEventListener("click", () => {
   if (state.currentReport) syncUrlFromReport(state.currentReport);
   copyTextWithFeedback(window.location.href, els.shareLinkBtn, "✅ 已複製連結");
@@ -837,8 +1058,10 @@ els.shareLinkBtn.addEventListener("click", () => {
 els.shareCompareBtn.addEventListener("click", () => {
   copyTextWithFeedback(buildCompareShareUrl(), els.shareCompareBtn, "✅ 已複製對比連結");
 });
+els.copyAaBtn.addEventListener("click", () => {
+  if (state.currentReport?.aa_script_tc) copyTextWithFeedback(state.currentReport.aa_script_tc, els.copyAaBtn, "✅ 已複製劇本");
+});
 
-// Compare Slots A / B
 els.setSlotABtn.addEventListener("click", () => { if (state.currentReport) { state.slotA = state.currentReport; updateCompareUI(); } });
 els.setSlotBBtn.addEventListener("click", () => { if (state.currentReport) { state.slotB = state.currentReport; updateCompareUI(); } });
 els.openCompareNowBtn.addEventListener("click", () => { renderCompareTable(); els.compareDrawer.classList.remove("hidden"); });
@@ -847,7 +1070,6 @@ els.closeCompareBtn.addEventListener("click", () => els.compareDrawer.classList.
 els.clearCompareBtn.addEventListener("click", () => { state.slotA = null; state.slotB = null; updateCompareUI(); els.compareDrawer.classList.add("hidden"); });
 els.compareDrawer.addEventListener("click", (e) => { if (e.target === els.compareDrawer) els.compareDrawer.classList.add("hidden"); });
 
-// PDF Download
 els.downloadPdfBtn.addEventListener("click", async () => {
   if (!state.currentReport) return;
   const old = els.downloadPdfBtn.textContent;

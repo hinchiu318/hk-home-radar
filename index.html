@@ -109,6 +109,18 @@
         </div>
       </div>
 
+      <!-- Persona Lens Filter (NO total score — focuses relevant layers) -->
+      <nav class="lens-bar" id="lensBar" aria-label="買家身份視角">
+        <span class="lens-lbl">視角篩選：</span>
+        <button type="button" class="lens-pill active" data-lens="all">全部顯示</button>
+        <button type="button" class="lens-pill" data-lens="stroller">👶 推 BB 車／長輩</button>
+        <button type="button" class="lens-pill" data-lens="family">🎓 學齡小朋友</button>
+        <button type="button" class="lens-pill" data-lens="commuter">💼 雙職上班族</button>
+        <button type="button" class="lens-pill" data-lens="driver">🚗 揸車／EV</button>
+        <button type="button" class="lens-pill" data-lens="active">🏃 公園／運動宜居</button>
+      </nav>
+      <div id="lensNote" class="lens-note hidden"></div>
+
       <!-- Features H + I: RED FLAGS + PERSONA FIT (AT VERY TOP!) -->
       <section class="exec-grid" aria-label="紅旗一覽與適合配對">
         <div class="redflag-card" id="redFlagsCard">
@@ -152,6 +164,7 @@
           </div>
           <div class="fac-toggles">
             <button type="button" class="fac-chip active" data-layer="ozp">🗺️ OZP 用途 <span class="cnt" id="cnt-ozp">0</span></button>
+            <button type="button" class="fac-chip active" data-layer="works">🏗️ 規劃／工程 <span class="cnt" id="cnt-works">0</span></button>
             <button type="button" class="fac-chip active" data-layer="mtr">🚇 港鐵 <span class="cnt" id="cnt-mtr">1</span></button>
             <button type="button" class="fac-chip active" data-layer="carparks">🅿️ 停車場/EV <span class="cnt" id="cnt-carparks">0</span></button>
             <button type="button" class="fac-chip active" data-layer="lib_sports">📚 圖書館/體育館 <span class="cnt" id="cnt-lib_sports">0</span></button>
@@ -170,6 +183,7 @@
           <span><i class="dot dot-red"></i>暴雨 &gt;0.6m</span>
           <span><i class="dot dot-ozp-green"></i>OZP 綠化/休憩</span>
           <span><i class="dot dot-ozp-dev"></i>OZP GIC/CDA 留意區</span>
+          <span><i class="dot dot-works"></i>官方計劃工程／城規申請</span>
           <span><i class="dot dot-route"></i>3D 步行路線</span>
           <span><i class="dot dot-park"></i>停車場/EV</span>
           <span><i class="dot dot-lib"></i>圖書館/體育館</span>
@@ -183,13 +197,17 @@
         <div class="card annual-card">
           <div class="card-head-row">
             <div>
-              <h3>⏱️ 通勤年成本（按 240 個返工日）</h3>
-              <p class="card-sub">時間係最貴成本——㩒下面揀你返工地點</p>
+              <h3>⏱️ 家庭雙通勤年成本（18 區自選 · 240 日）</h3>
+              <p class="card-sub">時間係最貴成本——揀你同另一半返工地點</p>
             </div>
+          </div>
+          <div class="dual-hub-row">
+            <label class="hub-select-wrap"><span>👤 你返邊區</span><select id="hub1Select" class="hub-select"></select></label>
+            <label class="hub-select-wrap"><span>👥 另一半返邊區</span><select id="hub2Select" class="hub-select"></select></label>
           </div>
           <div class="hub-tabs" id="hubTabs"></div>
           <div class="annual-hero" id="annualHero"></div>
-          <p class="muted" style="margin: 8px 0 0; font-size: 11.5px;">車費取自港鐵官方八達通成人票價；步行時間優先採用地政總署 3D 行人網絡實測步程（未計等燈／轉線排隊）。</p>
+          <p class="muted" style="margin: 8px 0 0; font-size: 11.5px;">車費取自港鐵官方八達通成人票價；步行時間優先採用地政總署 3D 行人網絡實測步程（非港鐵區只計抵港鐵站後車程）。</p>
         </div>
 
         <div class="card terrain-card">
@@ -231,16 +249,24 @@
         <p id="tenYearsText"></p>
       </section>
 
-      <!-- Buyer Checklist -->
+      <!-- Buyer Checklist + Viewing Schedule + Copy AA Script + Official Links -->
       <section class="card checklist-card" aria-labelledby="checklistHeading">
         <div class="card-head-row">
           <div>
-            <h3 id="checklistHeading">買家睇樓檢查清單（5–8 條）</h3>
-            <p class="card-sub">親身去睇樓時可以逐項打剔，向 AA ／管理處／銀行問清楚。</p>
+            <h3 id="checklistHeading">買家睇樓檢查清單（專屬追問＋官方核實）</h3>
+            <p class="card-sub">已按此地址風險自動填入斜坡編號、城規申請及工程名稱。</p>
           </div>
-          <span id="checklistProgress" class="meta-pill">0 / 0 已確認</span>
+          <div class="checklist-head-actions">
+            <button id="copyAaBtn" class="ghost-btn-dark" type="button">📋 複製問 AA 劇本</button>
+            <span id="checklistProgress" class="meta-pill">0 / 0 已確認</span>
+          </div>
         </div>
+        <div id="viewingScheduleBar" class="viewing-schedule-bar"></div>
         <div id="checklistItems" class="checklist-items"></div>
+        <div class="official-links-wrap">
+          <div class="official-links-title">🔗 官方核實直達入口</div>
+          <div id="officialLinksRow" class="official-links-row"></div>
+        </div>
       </section>
 
       <!-- Footer -->

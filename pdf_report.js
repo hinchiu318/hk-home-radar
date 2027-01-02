@@ -83,12 +83,15 @@ export async function downloadHomeReportPdf(report) {
 
   const sf = report.layers.find((l) => l.id === "safety_flood");
   const tr = report.layers.find((l) => l.id === "traffic");
+  const am = report.layers.find((l) => l.id === "amenities");
   const ep = tr?.elevation_profile || {};
-  const walkStr = ep.source === "csdi_3dpn" ? `3D步行 ${ep.walk_m}m (有蓋${ep.covered_pct}% · 梯${ep.stairs_count})` : "";
+  const rec = am?.recreation_livability || {};
+  const walkStr = ep.source === "csdi_3dpn" ? `3D步行 ${ep.walk_m}m (有蓋${ep.covered_pct}% · 梯${ep.stairs_count})` : (ep.source === "non_mtr_area" ? "非港鐵步行區" : "");
+  const recStr = rec.rec_500m != null ? `500m康樂 ${rec.rec_500m}處` : "";
   const cen = ((tr && tr.commute_annual) || []).find((x) => x.dest_code === "CEN");
   const cenStr = cen ? `返中環 ≈ ${cen.annual_hours}h/年 (${cen.annual_days}日${cen.annual_fare_hkd ? ` · $${cen.annual_fare_hkd.toLocaleString()}` : ""})` : "";
-  ctx.fillStyle = "#475569"; ctx.font = `500 13.5px ${font}`;
-  ctx.fillText(fitText(ctx, [report.address.sub_tc || "香港", `地勢約 ${sf?.elev_mpd ?? "--"} mPD`, walkStr, cenStr].filter(Boolean).join(" · "), cw), padX, y);
+  ctx.fillStyle = "#475569"; ctx.font = `500 13px ${font}`;
+  ctx.fillText(fitText(ctx, [report.address.sub_tc || "香港", `地勢約 ${sf?.elev_mpd ?? "--"} mPD`, walkStr, recStr, cenStr].filter(Boolean).join(" · "), cw), padX, y);
   y += 28;
 
   // Red Flags + Persona Fit Executive Strip
