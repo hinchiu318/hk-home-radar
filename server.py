@@ -98,6 +98,46 @@ CSDI_SLOPE_URL = (
     "https://portal.csdi.gov.hk/server/rest/services/common/"
     "cedd_rcd_1636517655915_91216/FeatureServer/0/query"
 )
+CSDI_BD_OP_URL = (
+    "https://portal.csdi.gov.hk/server/rest/services/common/"
+    "bd_rcd_1629267205236_397/FeatureServer/0/query"
+)
+CSDI_HAD_OCOMM_URL = (
+    "https://portal.csdi.gov.hk/server/rest/services/common/"
+    "had_rcd_1665042670005_49262/FeatureServer/0/query"
+)
+TPB_APP_AMEND_URL = "https://www.ozp.tpb.gov.hk/arcgis/rest/services/DATA/APP_AMEND_CSDI/MapServer"
+
+# Verified official HKSAR portals
+URL_TPB_OZP = "https://www.ozp.tpb.gov.hk/"
+URL_CEDD_HKSS = "https://hkss.cedd.gov.hk/hkss/tc/home/index.html"
+URL_CEDD_PROJECTS = "https://www.cedd.gov.hk/tc/our-projects/major-projects/index.html"
+URL_BD_BRAVO = "https://www.bd.gov.hk/tc/resources/online-tools/BRAVO-online-building-records/index.html"
+URL_HAD_BMIS = "https://bmis1.buildingmgt.gov.hk/bd_hadbiex/home.jsf"
+
+WORK_HUBS_18 = [
+    ("CEN", "中環"), ("ADM", "金鐘"), ("CAB", "銅鑼灣"), ("QUB", "鰂魚涌／太古坊"),
+    ("TST", "尖沙咀"), ("MOK", "旺角"), ("KOB", "九龍灣"), ("KWT", "觀塘"),
+    ("TKO", "將軍澳"), ("WCH", "黃竹坑／港島南"), ("SHT", "沙田"), ("UNI", "大學／科學園"),
+    ("TSW", "荃灣"), ("KWF", "葵芳"), ("TSY", "青衣"), ("AIR", "機場"),
+    ("LOK", "落馬洲"), ("LOW", "羅湖"),
+]
+
+# Rough ferry-only outlying island boxes (no MTR walking link)
+_ISLAND_BOXES = (
+    (22.195, 22.226, 114.015, 114.045, "長洲"),
+    (22.185, 22.248, 114.095, 114.148, "南丫島"),
+    (22.275, 22.297, 114.028, 114.050, "坪洲"),
+    (22.245, 22.280, 113.980, 114.018, "梅窩"),
+    (22.284, 22.312, 114.000, 114.030, "愉景灣"),
+)
+
+
+def _check_outlying_island(lat: float, lng: float) -> str | None:
+    for s, n, w, e, nm in _ISLAND_BOXES:
+        if s <= lat <= n and w <= lng <= e:
+            return nm
+    return None
 TPB_OZP_PLAN_URL = "https://www.ozp.tpb.gov.hk/arcgis/rest/services/DATA/OZP_PLAN_CSDI/MapServer/0/query"
 HA_AED_TC_URL = "https://www.ha.org.hk/opendata/aed/aedwtdata2-tc.json"
 TD_CARPARK_INFO_URL = "https://api.data.gov.hk/v1/carpark-info-vacancy?data=info&lang=zh_TW"
@@ -235,6 +275,8 @@ class LocalHydroStore:
         self.coastal_areas: list[dict[str, Any]] = []
         self.dsd_works: list[dict[str, Any]] = []
         self.future_projects: list[dict[str, Any]] = []
+        self.official_facs: list[list[Any]] = []
+        self.planned_works: list[dict[str, Any]] = []
         self._load()
 
     def _load(self) -> None:
@@ -270,7 +312,81 @@ class LocalHydroStore:
                 })
         self.dsd_works = rj(self.flood_dir / "dsd_works.json").get("locations", [])
         self.future_projects = rj(self.local_dir / "hk_future_projects.json").get("projects", [])
-        print(f"[HydroStore] Loaded lidar={self.lidar_rgb.shape if self.lidar_rgb is not None else None}, pluv={list(self.pluv.keys())}")
+        sdata = STATIC_DIR / "data"
+        self.official_facs = rj(sdata / "hk_official_facilities.json").get("items", [])
+        self.planned_works = rj(sdata / "hk_planned_works.json").get("projects", [])
+        print(f"[HydroStore] Loaded lidar={self.lidar_rgb.shape if self.lidar_rgb is not None else None}, pluv={list(self.pluv.keys())}, off_facs={len(self.official_facs)}, works={len(self.planned_works)}")
+
+    def query_official_facilities(self, lat: float, lng: float, radius_m: float = 1500.0) -> dict[str, Any]:
+        buckets: dict[str, list[dict[str, Any]]] = {
+            "lib": [], "sc": [], "park": [], "sp": [], "rg": [], "ofaci": [], "beach": [], "pet": [], "mkt": [],
+        }
+        rec_types = {"sc", "park", "sp", "rg", "ofaci", "beach", "pet"}
+        rec_500 = 0
+        rec_1000 = 0
+        for row in self.official_facs:
+            if len(row) < 6:
+                continue
+            ftype, name, fla, flo, detail, url = row[0], row[1], float(row[2]), float(row[3]), row[4], row[5]
+            d = haversine_m(lat, lng, fla, flo)
+            if ftype in rec_types:
+                if d <= 500:
+                    rec_500 += 1
+                if d <= 1000:
+                    rec_1000 += 1
+            if d > radius_m or ftype not in buckets:
+                continue
+            buckets[ftype].append({
+                "name": name,
+                "type": ftype,
+                "lat": round(fla, 5),
+                "lng": round(flo, 5),
+                "dist_m": round(d),
+                "walk_min": max(1, round(d * 1.25 / 75.0)),
+                "detail_tc": detail,
+                "url": url,
+                "official": True,
+            })
+        for k in buckets:
+            buckets[k].sort(key=lambda x: x["dist_m"])
+        return {
+            "libraries": buckets["lib"][:5],
+            "sports": buckets["sc"][:5],
+            "parks": buckets["park"][:6],
+            "pools": buckets["sp"][:4],
+            "rec_grounds": buckets["rg"][:6],
+            "ofaci": buckets["ofaci"][:4],
+            "beaches": buckets["beach"][:3],
+            "pet_parks": buckets["pet"][:4],
+            "markets": buckets["mkt"][:5],
+            "rec_500m": rec_500,
+            "rec_1000m": rec_1000,
+        }
+
+    def query_planned_works(self, lat: float, lng: float, max_items: int = 8) -> list[dict[str, Any]]:
+        hits: list[dict[str, Any]] = []
+        for w in self.planned_works:
+            try:
+                d = haversine_m(lat, lng, float(w["lat"]), float(w["lng"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+            rad = max(800.0, float(w.get("radius_m") or 1200.0))
+            if d <= min(1800.0, rad):
+                hits.append({
+                    "id": w.get("id", ""),
+                    "dept": w.get("dept", ""),
+                    "code": w.get("code", ""),
+                    "name_tc": w.get("name_tc", ""),
+                    "category_tc": w.get("category_tc", ""),
+                    "status_tc": w.get("status_tc", ""),
+                    "dist_m": round(d),
+                    "note_tc": w.get("note_tc", ""),
+                    "url": w.get("url", ""),
+                    "lat": float(w["lat"]),
+                    "lng": float(w["lng"]),
+                })
+        hits.sort(key=lambda x: x["dist_m"])
+        return hits[:max_items]
 
     def _latlng_to_xy(self, lat: float, lng: float, shape: tuple[int, ...]) -> tuple[int, int]:
         w, s, e, n = self.bounds
@@ -941,6 +1057,8 @@ def fetch_ozp_nearby(lat: float, lng: float, radius_m: float = 200.0) -> dict[st
         e, n = wgs84_to_hk80(lat, lng)
         site_zone: dict[str, Any] | None = None
         nearby_raw: list[tuple[float, dict[str, Any]]] = []
+        area_total = 0.0
+        area_green = 0.0
         for z in zones:
             min_e, min_n, max_e, max_n = z["bbox"]
             if e < min_e - radius_m or e > max_e + radius_m or n < min_n - radius_m or n > max_n + radius_m:
@@ -954,6 +1072,10 @@ def fetch_ozp_nearby(lat: float, lng: float, radius_m: float = 200.0) -> dict[st
                 dist = _min_dist_to_ring(e, n, ring)
                 if dist > radius_m:
                     continue
+            z_area = max(0.0, float(z.get("area_m2") or 0.0))
+            area_total += z_area
+            if _zone_category(z["zone"]) == "green":
+                area_green += z_area
             nearby_raw.append((dist, z))
 
         nearby_raw.sort(key=lambda x: x[0])
@@ -997,6 +1119,7 @@ def fetch_ozp_nearby(lat: float, lng: float, radius_m: float = 200.0) -> dict[st
             "plan_no": plan_no,
             "plan_name_tc": plan_name,
             "site_zone": site_zone,
+            "green_ratio_pct": min(100, round(area_green / area_total * 100)) if area_total > 0 else 0,
             "near_zones": near_summary[:10],
             "green_zones": green_zones[:5],
             "dev_risk_zones": dev_risk_zones[:5],
@@ -1008,8 +1131,24 @@ def fetch_ozp_nearby(lat: float, lng: float, radius_m: float = 200.0) -> dict[st
         return {"available": False}
 
 
+def _slope_dist_m(lat: float, lng: float, geom: dict[str, Any] | None) -> int | None:
+    if not geom:
+        return None
+    if geom.get("x") is not None and geom.get("y") is not None:
+        return round(haversine_m(lat, lng, float(geom["y"]), float(geom["x"])))
+    rings = geom.get("rings") or geom.get("paths") or []
+    best = None
+    for ring in rings:
+        for pt in ring[::max(1, len(ring) // 20)]:
+            if len(pt) >= 2:
+                d = haversine_m(lat, lng, float(pt[1]), float(pt[0]))
+                if best is None or d < best:
+                    best = d
+    return round(best) if best is not None else None
+
+
 def fetch_cedd_slopes_50m(lat: float, lng: float) -> dict[str, Any]:
-    """Concise 50m registered man-made slope check for maintenance responsibility ('坡費') warning."""
+    """50m registered man-made slope check with SLOPE_NO, distance, and maintenance responsibility."""
     try:
         r = requests.get(
             CSDI_SLOPE_URL,
@@ -1021,24 +1160,181 @@ def fetch_cedd_slopes_50m(lat: float, lng: float) -> dict[str, Any]:
                 "distance": "50",
                 "units": "esriSRUnit_Meter",
                 "outFields": "SLOPE_NO,MAINT_PART",
-                "returnGeometry": "false",
+                "returnGeometry": "true",
+                "outSR": "4326",
                 "f": "json",
             },
             timeout=6,
-            headers={"User-Agent": "HK-Home-Radar/3.0"},
+            headers={"User-Agent": "HK-Home-Radar/5.0"},
         )
         r.raise_for_status()
         feats = r.json().get("features") or []
         private_cnt = 0
+        items: list[dict[str, Any]] = []
         for feat in feats:
-            mp = str((feat.get("attributes") or {}).get("MAINT_PART") or "").strip().upper()
+            a = feat.get("attributes") or {}
+            sno = str(a.get("SLOPE_NO") or "").strip()
+            mp = str(a.get("MAINT_PART") or "").strip().upper()
+            is_priv = False
             if mp:
                 toks = [t.strip() for t in re.split(r"[,;/& ]+", mp) if t.strip()]
                 if any(not t.startswith(GOV_MAINT_PREFIXES) and bool(re.search(r"[A-Z]", t)) for t in toks):
+                    is_priv = True
                     private_cnt += 1
-        return {"available": True, "count_50m": len(feats), "private_count": private_cnt}
+            items.append({
+                "slope_no": sno or "未標記編號",
+                "maint_part": mp or "未有標記",
+                "is_private": is_priv,
+                "dist_m": _slope_dist_m(lat, lng, feat.get("geometry")),
+            })
+        items.sort(key=lambda x: (0 if x["is_private"] else 1, x["dist_m"] if x["dist_m"] is not None else 999))
+        return {"available": True, "count_50m": len(feats), "private_count": private_cnt, "items": items[:5]}
     except Exception:
-        return {"available": False, "count_50m": None, "private_count": 0}
+        return {"available": False, "count_50m": None, "private_count": 0, "items": []}
+
+
+def fetch_tpb_planning_apps(lat: float, lng: float, radius_m: float = 250.0) -> dict[str, Any]:
+    """Live Town Planning Board active S12A rezoning & S16 planning applications within radius."""
+    out: list[dict[str, Any]] = []
+    for lid, type_lbl, use_fld, dec_fld, date_fld in (
+        (1, "S12A 改劃申請", "PROP_AMEND", "S12A_DECI", "S12A_D_DATE"),
+        (3, "S16 規劃許可", "APLY_USE", "S16_DECI", "S16_D_DATE"),
+    ):
+        try:
+            r = requests.get(
+                f"{TPB_APP_AMEND_URL}/{lid}/query",
+                params={
+                    "geometry": f"{lng},{lat}",
+                    "geometryType": "esriGeometryPoint",
+                    "inSR": "4326",
+                    "spatialRel": "esriSpatialRelIntersects",
+                    "distance": str(int(radius_m)),
+                    "units": "esriSRUnit_Meter",
+                    "outFields": f"CASE_NO,OZP_PLN_NO,{use_fld},{dec_fld},{date_fld},LOCAT_ADDR",
+                    "returnGeometry": "true",
+                    "outSR": "4326",
+                    "resultRecordCount": 8,
+                    "f": "json",
+                },
+                timeout=5,
+                headers={"User-Agent": "HK-Home-Radar/5.0"},
+            )
+            if not r.ok:
+                continue
+            for feat in (r.json().get("features") or []):
+                a = feat.get("attributes") or {}
+                cno = str(a.get("CASE_NO") or "").strip()
+                if not cno:
+                    continue
+                use_raw = str(a.get(use_fld) or "").strip()
+                # Prefer Chinese portion when bilingual
+                m_zh = re.search(r"([\u4e00-\u9fff].*)$", use_raw)
+                use_tc = (m_zh.group(1) if m_zh else use_raw)[:90]
+                geom = feat.get("geometry") or {}
+                pla, plo = None, None
+                rings = geom.get("rings") or []
+                if rings and rings[0]:
+                    pt0 = rings[0][0]
+                    pla, plo = round(float(pt0[1]), 5), round(float(pt0[0]), 5)
+                d_m = round(haversine_m(lat, lng, pla, plo)) if (pla is not None and plo is not None) else None
+                out.append({
+                    "case_no": cno,
+                    "type_tc": type_lbl,
+                    "ozp_plan_no": str(a.get("OZP_PLN_NO") or "").strip(),
+                    "use_tc": use_tc or "詳見城規會網頁",
+                    "decision": str(a.get(dec_fld) or "審理中／未有決定").strip(),
+                    "decision_date": str(a.get(date_fld) or "").strip(),
+                    "dist_m": d_m,
+                    "lat": pla,
+                    "lng": plo,
+                    "url": URL_TPB_OZP,
+                })
+        except Exception:
+            continue
+    out.sort(key=lambda x: (x["decision_date"] or "0000"), reverse=True)
+    return {"available": True, "count": len(out), "items": out[:5]}
+
+
+def fetch_bd_recent_op(lat: float, lng: float, radius_m: float = 150.0) -> dict[str, Any]:
+    """Recent Occupation Permits issued by Buildings Department within 150m (CSDI BDMD56)."""
+    try:
+        r = requests.get(
+            CSDI_BD_OP_URL,
+            params={
+                "geometry": f"{lng},{lat}",
+                "geometryType": "esriGeometryPoint",
+                "inSR": "4326",
+                "spatialRel": "esriSpatialRelIntersects",
+                "distance": str(int(radius_m)),
+                "units": "esriSRUnit_Meter",
+                "outFields": "AddressTC,AddressEN,YearTC,MonthTC,OccupationPermitNoTC,NoOfDomesticUnitsTC,TypeOfPermitTC",
+                "returnGeometry": "true",
+                "outSR": "4326",
+                "resultRecordCount": 5,
+                "f": "json",
+            },
+            timeout=5,
+            headers={"User-Agent": "HK-Home-Radar/5.0"},
+        )
+        if not r.ok:
+            return {"available": False, "items": []}
+        items = []
+        for feat in (r.json().get("features") or []):
+            a = feat.get("attributes") or {}
+            geom = feat.get("geometry") or {}
+            d_m = round(haversine_m(lat, lng, float(geom["y"]), float(geom["x"]))) if (geom.get("x") and geom.get("y")) else None
+            items.append({
+                "address": str(a.get("AddressTC") or a.get("AddressEN") or "").strip(),
+                "year": str(a.get("YearTC") or "").strip(),
+                "month": str(a.get("MonthTC") or "").strip(),
+                "op_no": str(a.get("OccupationPermitNoTC") or "").strip(),
+                "units": str(a.get("NoOfDomesticUnitsTC") or "0").strip(),
+                "permit_type": str(a.get("TypeOfPermitTC") or "").strip(),
+                "dist_m": d_m,
+            })
+        items.sort(key=lambda x: (x["year"], x["month"]), reverse=True)
+        return {"available": True, "items": items[:3]}
+    except Exception:
+        return {"available": False, "items": []}
+
+
+def fetch_had_ocomm(lat: float, lng: float, radius_m: float = 100.0) -> dict[str, Any]:
+    """HAD Database of private buildings / Owners' Committee records within 100m."""
+    try:
+        r = requests.get(
+            CSDI_HAD_OCOMM_URL,
+            params={
+                "geometry": f"{lng},{lat}",
+                "geometryType": "esriGeometryPoint",
+                "inSR": "4326",
+                "spatialRel": "esriSpatialRelIntersects",
+                "distance": str(int(radius_m)),
+                "units": "esriSRUnit_Meter",
+                "outFields": "ADDR_OF_BUILDING_IN_CHN,NAME_OF_OCOMM_IN_CHN",
+                "returnGeometry": "true",
+                "outSR": "4326",
+                "resultRecordCount": 5,
+                "f": "json",
+            },
+            timeout=5,
+            headers={"User-Agent": "HK-Home-Radar/5.0"},
+        )
+        if not r.ok:
+            return {"available": False, "items": []}
+        items = []
+        for feat in (r.json().get("features") or []):
+            a = feat.get("attributes") or {}
+            geom = feat.get("geometry") or {}
+            d_m = round(haversine_m(lat, lng, float(geom["y"]), float(geom["x"]))) if (geom.get("x") and geom.get("y")) else None
+            items.append({
+                "addr_tc": str(a.get("ADDR_OF_BUILDING_IN_CHN") or "").strip(),
+                "ocomm_tc": str(a.get("NAME_OF_OCOMM_IN_CHN") or "").strip(),
+                "dist_m": d_m,
+            })
+        items.sort(key=lambda x: x["dist_m"] if x["dist_m"] is not None else 999)
+        return {"available": True, "items": items[:2]}
+    except Exception:
+        return {"available": False, "items": []}
 
 
 def parse_duration_minutes(text: str | None) -> int | None:
@@ -1495,16 +1791,158 @@ def _fmt_poi(item: dict[str, Any] | None) -> str:
     return "公開地圖未見" if not item else f"{item['name']}（{item['dist_m']}m / {item['walk_min']}分）"
 
 
+def _compute_commute_hubs(transit: LocalTransitIndex, mtr: dict[str, Any], is_non_mtr: bool) -> list[dict[str, Any]]:
+    hubs = []
+    base_walk = 0 if is_non_mtr else int(mtr["walk_min"])
+    for dest_code, dest_label in WORK_HUBS_18:
+        est = mtr_route_estimate(mtr["code"], dest_code)
+        if not est:
+            continue
+        one_way = est["minutes"] if is_non_mtr else (base_walk + est["minutes"])
+        daily_rt = one_way * 2
+        ann_hrs = round(daily_rt * 240 / 60)
+        ann_days = round(ann_hrs / 24, 1)
+        fare = transit.get_mtr_fare(mtr["code"], dest_code)
+        ann_fare = round(fare * 480) if fare is not None else None
+        hubs.append({
+            "dest_code": dest_code,
+            "dest": dest_label,
+            "transfers": est["transfers"],
+            "rail_only": is_non_mtr,
+            "one_way_min": one_way,
+            "daily_roundtrip_min": daily_rt,
+            "annual_hours": ann_hrs,
+            "annual_days": ann_days,
+            "single_fare_hkd": fare,
+            "annual_fare_hkd": ann_fare,
+        })
+    return hubs
+
+
+def _build_env_layer(osm: dict[str, Any], flight: dict[str, Any], pending: bool = False) -> dict[str, Any]:
+    if pending:
+        return {
+            "id": "environment", "group": "daily", "title_tc": "環境舒適層（24h・西斜估算）",
+            "level": "mid", "badge_tc": "補充估算中…", "pending": True,
+            "headline_tc": f"⏳ 正在由公開地圖補充周邊噪音／氣味源與西斜估算…（{flight['note_tc']}）",
+            "explanation_tc": "核心官方數據已先行顯示，公開地圖（OSM）補充完成後會自動更新此格。",
+            "is_estimate": True, "stress_score": 0,
+            "metrics": [{"label": k, "value": "載入中…"} for k in ("主幹道／鐵路*", "消防局／學校／總站*", "隧道／工業／航道*", "西斜／採光遮擋*")],
+        }
+    if osm.get("available"):
+        c = osm["counts"]
+        pk_env = osm["parks"][0] if osm["parks"] else None
+        cpark = osm["country_parks"][0] if osm["country_parks"] else None
+        stress = 0
+        alerts = []
+        if c["major_roads_180m"] > 0:
+            stress += 2
+            alerts.append(f"近主幹道{'（' + '、'.join(osm['major_road_names']) + '）' if osm['major_road_names'] else ''}")
+        if c["elevated_rail_180m"] > 0:
+            stress += 2; alerts.append("180m 內有架空鐵路")
+        elif c["railway_180m"] > 0:
+            stress += 1; alerts.append("180m 內近鐵路")
+        if c["fire_station_250m"] > 0:
+            stress += 1; alerts.append("250m 內有消防局（留意夜間出車響咹）")
+        if c["school_120m"] > 0:
+            stress += 1; alerts.append("120m 內有學校（留意早會鐘聲）")
+        if flight["near_corridor"]:
+            stress += 1; alerts.append("靠近機場航道*")
+        if c["tunnel_350m"] > 0:
+            stress += 1; alerts.append("350m 內有隧道口／排風風險")
+        if c["industrial_350m"] > 0:
+            stress += 1; alerts.append("350m 內有工業區")
+        if c["waste_or_bus_350m"] > 0:
+            stress += 1; alerts.append(f"近{'／'.join(osm['waste_bus_labels']) or '巴士總站／廢物設施'}")
+
+        l4_level, l4_badge = ("poor", "壓力偏高") if stress >= 4 else (("mid", "留意時段") if stress >= 2 else ("good", "相對寧靜"))
+        l4_headline = f"按距離估算偵測到：{'；'.join(alerts[:3])}。" if alerts else "180–350m 內未見明顯主幹道、架空鐵路、消防局或隧道／工業區。"
+        dens = c["buildings_100m"]
+        west_b = c["west_buildings_90m"]
+        sun_hint = f"低層採光較易被遮擋（100m 內約 {dens} 幢樓）" if dens >= 14 else f"周邊密度較低（100m 內約 {dens} 幢樓）"
+        west_hint = "西面遮擋較少，向西單位下午西斜曝曬較明顯（建議下午 3–5 時睇樓）" if west_b <= 3 else f"西面約有 {west_b} 幢鄰近建築可作部分遮擋，實際視乎樓層與坐向"
+        l4_exp = f"日照與西斜（估算）：{sun_hint}；{west_hint}。 綠化／郊野：{_fmt_poi(cpark or pk_env)}。 ⚠ 噪音、空氣及日照均按公開地圖距離估算，並非實測數據；建議平日及夜晚親身去睇。"
+        l4_metrics = [
+            {"label": "主幹道／鐵路 (180m*)", "value": f"{c['major_roads_180m']} / {c['railway_180m']}（架空{c['elevated_rail_180m']}）"},
+            {"label": "消防局／學校／總站*", "value": f"{c['fire_station_250m']} / {c['school_120m']} / {c['waste_or_bus_350m']}"},
+            {"label": "隧道／工業／航道*", "value": f"{c['tunnel_350m']} / {c['industrial_350m']} / {'近' if flight['near_corridor'] else '遠'}"},
+            {"label": "西斜／採光遮擋*", "value": "西斜較明顯" if west_b <= 3 else "西面有遮擋"},
+        ]
+        return {
+            "id": "environment", "group": "daily", "title_tc": "環境舒適層（24h・西斜估算）",
+            "level": l4_level, "badge_tc": l4_badge, "headline_tc": l4_headline, "explanation_tc": l4_exp,
+            "is_estimate": True, "stress_score": stress, "west_sun_exposed": west_b <= 3, "metrics": l4_metrics,
+        }
+    return {
+        "id": "environment", "group": "daily", "title_tc": "環境舒適層（24h・西斜估算）",
+        "level": "mid", "badge_tc": "待查（離線）", "headline_tc": "公開地圖暫時繁忙；按距離估算未作推測。",
+        "explanation_tc": f"{flight['note_tc']} 建議平日早晚親身聽噪音及確認西斜坐向。",
+        "is_estimate": True, "stress_score": 0, "west_sun_exposed": False,
+        "metrics": [{"label": k, "value": "公開數據未有提供"} for k in ("主幹道／鐵路*", "消防局／學校／總站*", "隧道／工業／航道*", "西斜／採光遮擋*")],
+    }
+
+
+def _build_viewing_schedule(osm: dict[str, Any], west_exposed: bool, is_non_mtr: bool) -> str:
+    slots = []
+    if osm.get("available"):
+        c = osm["counts"]
+        if c["major_roads_180m"] > 0 or c["elevated_rail_180m"] > 0 or c["school_120m"] > 0:
+            slots.append("平日 08:00–09:00（聽返工返學車聲／鐵路聲）")
+        if c["fire_station_250m"] > 0 or c["major_roads_180m"] > 0:
+            slots.append("平日 21:00 後（聽夜間靜音與應急車響咹）")
+    if west_exposed:
+        slots.append("晴天下午 15:30–17:00（實測西斜熱力同冷氣負荷）")
+    if not slots:
+        slots.append("平日放工時段 18:30（實測真實候車／排隊人流與環境噪音）")
+        slots.append("晴天下午 15:30–17:00（確認實際座向同西斜曝曬）")
+    if is_non_mtr:
+        slots.append("同時試搭一次巴士／渡輪接駁繁忙時段")
+    return "建議睇樓時段：" + " ＋ ".join(slots[:3]) + "——唔好只喺星期六中午睇一次就落決定。"
+
+
+def build_osm_patch(hydro: LocalHydroStore, lat: float, lng: float) -> dict[str, Any]:
+    osm = fetch_osm_context(lat, lng)
+    flight = check_airport_flight_path(lat, lng)
+    off = hydro.query_official_facilities(lat, lng, radius_m=1500.0)
+    env_layer = _build_env_layer(osm, flight, pending=False)
+    west_exp = bool(env_layer.get("west_sun_exposed"))
+    is_non_mtr = _check_outlying_island(lat, lng) is not None or find_nearest_mtr(lat, lng, 1)[0]["straight_m"] > 1600
+
+    # Extra metrics for Layer 2 (300m street-level retail/convenience/restaurants)
+    amen_patch = None
+    if osm.get("available"):
+        c = osm["counts"]
+        amen_patch = {
+            "essentials_300m": c["essentials_300m"],
+            "food_services_350m": c["food_services_350m"],
+            "essentials_label": f"超{c['supermarket_300m']} 街{c['market_300m']} 藥{c['pharmacy_300m']} 便{c['convenience_300m']}（食肆/服務約{c['food_services_350m']}）",
+            "supermarkets": osm.get("supermarkets", []),
+            "kindergartens": osm.get("kindergartens", []),
+            "clinics_hospitals": osm.get("clinics_hospitals", []),
+            "buildings_100m": c["buildings_100m"],
+            "community": osm.get("community", []),
+            "min_waterway_m": osm.get("min_waterway_m"),
+            "min_coast_m": osm.get("min_coast_m"),
+        }
+    return {
+        "available": bool(osm.get("available")),
+        "environment_layer": env_layer,
+        "amenities_patch": amen_patch,
+        "viewing_schedule_tc": _build_viewing_schedule(osm, west_exp, is_non_mtr),
+        "stress_score": env_layer.get("stress_score", 0),
+    }
+
+
 def build_report(
-    hydro: LocalHydroStore, transit: LocalTransitIndex, lat: float, lng: float, name: str, sub: str
+    hydro: LocalHydroStore, transit: LocalTransitIndex, lat: float, lng: float, name: str, sub: str, with_osm: bool = False
 ) -> dict[str, Any]:
-    cache_key = f"v5|{lat:.4f},{lng:.4f}|{name}"
+    cache_key = f"v6|{int(with_osm)}|{lat:.4f},{lng:.4f}|{name}"
     now_mono = time.monotonic()
     with _report_lock:
         if cache_key in _report_cache and (now_mono - _report_cache[cache_key][0]) < 180.0:
             return _report_cache[cache_key][1]
 
-    # 1. Local computations (LiDAR, Pluvial, MTR, Hotspots, Future Projects)
+    # 1. Instant local datasets (LiDAR, Pluvial, MTR, Official LCSD/FEHD, Official Planned Works)
     lidar = hydro.sample_lidar_point(lat, lng, search_land=True)
     pluv = hydro.sample_pluvial(lat, lng)
     tg_key = hydro.get_tide_gauge_key(lat, lng)
@@ -1522,11 +1960,14 @@ def build_report(
     nearest_mtrs = find_nearest_mtr(lat, lng, limit=2)
     mtr = dict(nearest_mtrs[0])
     nearest_mtrs[0] = mtr
+    island_name = _check_outlying_island(lat, lng)
+    is_non_mtr = bool(island_name) or mtr["straight_m"] > 1600
 
-    bus_gmb = transit.find_nearby(lat, lng, radius_m=320.0)
+    bus_gmb = transit.find_nearby(lat, lng, radius_m=350.0)
     flight = check_airport_flight_path(lat, lng)
+    off_facs = hydro.query_official_facilities(lat, lng, radius_m=1500.0)
+    planned_works = hydro.query_planned_works(lat, lng, max_items=8)
 
-    # Nearby DSD hotspots, coastal areas, works, future projects
     near_hotspots = sorted(
         [{"name_tc": hs["name_tc"], "dist_m": round(haversine_m(lat, lng, float(hs["lat"]), float(hs["lng"]))), "risk_level": hs.get("risk_level", "elevated"), "lat": float(hs["lat"]), "lng": float(hs["lng"])}
          for hs in hydro.hotspots if haversine_m(lat, lng, float(hs["lat"]), float(hs["lng"])) <= 900],
@@ -1537,35 +1978,56 @@ def build_report(
          for ca in hydro.coastal_areas if haversine_m(lat, lng, ca["lat"], ca["lng"]) <= 1200],
         key=lambda x: x["dist_m"],
     )
-    near_dsd_works = sorted(
-        [{"name_tc": wk["name_tc"], "dist_m": round(haversine_m(lat, lng, float(wk["lat"]), float(wk["lng"]))), "lat": float(wk["lat"]), "lng": float(wk["lng"])}
-         for wk in hydro.dsd_works if haversine_m(lat, lng, float(wk["lat"]), float(wk["lng"])) <= 1500],
-        key=lambda x: x["dist_m"],
-    )
-    near_projects = sorted(
-        [{"name_tc": fp["name_tc"], "category_tc": fp["category_tc"], "status_tc": fp["status_tc"], "dist_m": round(haversine_m(lat, lng, float(fp["lat"]), float(fp["lng"]))), "note_tc": fp["note_tc"], "lat": float(fp["lat"]), "lng": float(fp["lng"])}
-         for fp in hydro.future_projects if haversine_m(lat, lng, float(fp["lat"]), float(fp["lng"])) <= max(1800, int(fp.get("radius_m", 1500)))],
-        key=lambda x: x["dist_m"],
-    )
 
-    # 2. Concurrent live open-data fan-out (incl. LandsD 3D Pedestrian Network)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=7) as pool:
-        f_ped = pool.submit(fetch_ped_route, lat, lng, mtr["lat"], mtr["lng"])
+    # 2. Fast concurrent live open-data fan-out (NO blocking on slow Overpass by default!)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=9) as pool:
+        f_ped = None if is_non_mtr else pool.submit(fetch_ped_route, lat, lng, mtr["lat"], mtr["lng"])
         f_poa = pool.submit(fetch_edb_poa, lat, lng)
         f_ha = pool.submit(fetch_ha_aed)
         f_cp = pool.submit(fetch_td_carparks_nearby, lat, lng, 800.0)
         f_sl50 = pool.submit(fetch_cedd_slopes_50m, lat, lng)
         f_ozp = pool.submit(fetch_ozp_nearby, lat, lng, 200.0)
-        f_osm = pool.submit(fetch_osm_context, lat, lng)
-        ped_route = f_ped.result()
+        f_tpb = pool.submit(fetch_tpb_planning_apps, lat, lng, 250.0)
+        f_bd = pool.submit(fetch_bd_recent_op, lat, lng, 150.0)
+        f_had = pool.submit(fetch_had_ocomm, lat, lng, 100.0)
+        f_osm = pool.submit(fetch_osm_context, lat, lng) if with_osm else None
+
+        ped_route = f_ped.result() if f_ped else None
         poa = f_poa.result()
         ha = f_ha.result()
         carparks = f_cp.result()
         slopes50 = f_sl50.result()
         ozp = f_ozp.result()
-        osm = f_osm.result()
+        tpb_apps = f_tpb.result()
+        bd_op = f_bd.result()
+        had_oc = f_had.result()
+        osm = f_osm.result() if f_osm else {"available": False}
 
-    if ped_route is not None:
+    if is_non_mtr:
+        elev_prof = {
+            "source": "non_mtr_area",
+            "travel_mode": None,
+            "walk_m": None,
+            "walk_min": None,
+            "origin_mpd": lidar["elev_mpd"],
+            "dest_mpd": None,
+            "max_climb_m": None,
+            "mech_vert_m": 0.0,
+            "max_grade_pct": None,
+            "stairs_count": None,
+            "escalator_count": None,
+            "lift_count": None,
+            "covered_pct": None,
+            "barrier_free": {"available": None, "walk_m": None, "walk_min": None, "detour_m": None},
+            "route_highlights": [],
+            "route_coords": [],
+            "profile": [],
+            "terrain_label_tc": f"{island_name or '非港鐵區'} · 以巴士／小巴／渡輪接駁",
+            "terrain_level": "mid",
+        }
+        mtr["walk_source"] = "non_mtr_area"
+        route_max_pluv = 0.0
+    elif ped_route is not None:
         elev_prof = dict(ped_route)
         outdoor_pts = elev_prof.pop("outdoor_points", [])
         mtr["walk_m"] = elev_prof["walk_m"]
@@ -1600,35 +2062,15 @@ def build_report(
         mtr["walk_source"] = "lidar_fallback"
         route_max_pluv = hydro.sample_route_max_pluvial(lat, lng, mtr["lat"], mtr["lng"], steps=25)
 
-    # Feature J: Commute Annual Cost (uses real 3D walking time when available)
-    commute_annual = []
-    for dest_code, dest_label in [("CEN", "中環"), ("ADM", "金鐘"), ("KWT", "觀塘"), ("TST", "尖沙咀")]:
-        est = mtr_route_estimate(mtr["code"], dest_code)
-        if not est:
-            continue
-        one_way = mtr["walk_min"] + est["minutes"]
-        daily_rt = one_way * 2
-        ann_hrs = round(daily_rt * 240 / 60)
-        ann_days = round(ann_hrs / 24, 1)
-        fare = transit.get_mtr_fare(mtr["code"], dest_code)
-        ann_fare = round(fare * 480) if fare is not None else None
-        commute_annual.append({
-            "dest_code": dest_code,
-            "dest": dest_label,
-            "transfers": est["transfers"],
-            "one_way_min": one_way,
-            "daily_roundtrip_min": daily_rt,
-            "annual_hours": ann_hrs,
-            "annual_days": ann_days,
-            "single_fare_hkd": fare,
-            "annual_fare_hkd": ann_fare,
-        })
-    air_est = mtr_route_estimate(mtr["code"], "AIR")
-    air_min = (mtr["walk_min"] + air_est["minutes"]) if air_est else None
-    cen_ann = next((x for x in commute_annual if x["dest_code"] == "CEN"), None)
+    # 18-hub commute matrix for Dual-Person Custom Workplace Commute
+    commute_hubs = _compute_commute_hubs(transit, mtr, is_non_mtr)
+    commute_annual = [x for x in commute_hubs if x["dest_code"] in ("CEN", "ADM", "KWT", "TST")]
+    air_hub = next((x for x in commute_hubs if x["dest_code"] == "AIR"), None)
+    air_min = air_hub["one_way_min"] if air_hub else None
+    cen_ann = next((x for x in commute_hubs if x["dest_code"] == "CEN"), None)
 
     # ============================================================
-    # LAYER 1: 交通層 (A: 3D 行人網絡真實行路痛苦指數 + J: 通勤年成本)
+    # LAYER 1: 交通層 (3D 行人網絡 / 非港鐵接駁保護 / 雙人通勤年成本)
     # ============================================================
     is_3dpn = elev_prof.get("source") == "csdi_3dpn"
     climb_m = elev_prof["max_climb_m"]
@@ -1639,98 +2081,148 @@ def build_report(
     cov_pct = elev_prof.get("covered_pct")
     bf_info = elev_prof.get("barrier_free") or {}
     floors_eq = round(climb_m / 3.0) if climb_m is not None else None
-    if walk_min <= 8 and elev_prof["terrain_level"] == "good":
-        l1_level, l1_badge = "good", "平路易行"
-    elif elev_prof["terrain_level"] == "poor":
-        l1_level, l1_badge = "poor", "長命斜／多梯級" if is_3dpn else "長命斜留意"
-    elif walk_min > 15:
-        l1_level, l1_badge = "poor", "遠離港鐵"
-    else:
-        l1_level, l1_badge = "mid", "一般步程"
 
-    if is_3dpn:
-        if elev_prof["terrain_level"] == "good":
-            mech_note = "（站內／商場有扶手電梯或升降機代勞）" if (esc_n + lift_n) > 0 else ""
-            pain_txt = f"室外基本全平路（步行爬升 {climb_m:.0f}m，0 段樓梯，有蓋約 {cov_pct}%）{mech_note}"
-        elif elev_prof["terrain_level"] == "mid":
-            pain_txt = f"室外爬升約 {climb_m:.0f}m，途經 {stairs_n} 段樓梯（有蓋約 {cov_pct}%）"
+    if is_non_mtr:
+        l1_level, l1_badge = ("good", "巴士／小巴便利") if (bus_gmb["bus_total"] + bus_gmb["gmb_total"] >= 8) else ("mid", "需接駁出入")
+        l1_headline = (
+            f"屬{'離島渡輪區（' + island_name + '）' if island_name else '非港鐵步行範圍'}，最近港鐵為{mtr['name_tc']}站（直線約 {mtr['straight_m']/1000:.1f} km），不作跨區步行爬升計算。"
+        )
+        l1_exp = (
+            f"日常出入主要依賴{'渡輪／島內步行' if island_name else '巴士、專線小巴或輕鐵'}；"
+            f"350m 內有 {bus_gmb['bus_total']} 條巴士"
+            + (f"（{', '.join(bus_gmb['bus_routes'][:5])} 等）" if bus_gmb["bus_routes"] else "")
+            + f"及 {bus_gmb['gmb_total']} 條小巴。"
+            + (f" 800m 內有 {carparks['count_800m']} 個公眾停車場（{carparks['ev_count_800m']} 個設 EV 充電）。" if carparks["available"] else "")
+        )
+        l1_metrics = [
+            {"label": "最近港鐵（非步行）", "value": f"{mtr['name_tc']}（直線 {mtr['straight_m']/1000:.1f}km）"},
+            {"label": "350m 巴士／小巴線", "value": f"巴士 {bus_gmb['bus_total']} · 小巴 {bus_gmb['gmb_total']} 條"},
+            {"label": "公眾停車場／EV (800m)", "value": f"{carparks['count_800m']} 個 ({carparks['ev_count_800m']} EV)" if carparks["available"] else "未有提供"},
+            {"label": "通勤卡顯示基準", "value": "僅計抵港鐵站後車程"},
+        ]
+    else:
+        if walk_min <= 8 and elev_prof["terrain_level"] == "good":
+            l1_level, l1_badge = "good", "平路易行"
+        elif elev_prof["terrain_level"] == "poor":
+            l1_level, l1_badge = "poor", "長命斜／多梯級" if is_3dpn else "長命斜留意"
+        elif walk_min > 15:
+            l1_level, l1_badge = "poor", "遠離港鐵"
         else:
-            pain_txt = f"室外爬升約 {climb_m:.0f}m（≈{floors_eq} 層樓），途經 {stairs_n} 段樓梯（有蓋約 {cov_pct}%）"
-        l1_headline = f"往{mtr['name_tc']}站 3D 實行路線約 {walk_min} 分鐘（{mtr['walk_m']}m），{pain_txt}。"
-        bf_txt = (
-            f"無障礙路線：{bf_info['walk_m']}m（約 {bf_info['walk_min']} 分鐘，繞路 +{bf_info['detour_m']}m）。"
-            if bf_info.get("available")
-            else "官方 3D 網絡暫未見全段無障礙路徑。"
-        )
-        hl_txt = f"經 {' → '.join(elev_prof['route_highlights'])}。" if elev_prof.get("route_highlights") else ""
-    else:
-        pain_txt = (
-            f"全平路（最多爬升 {climb_m:.0f}m）" if (climb_m is not None and climb_m <= 8)
-            else (f"要爬約 {floors_eq} 層樓高嘅斜路（總爬升 {climb_m:.0f}m，坡度估算約 {elev_prof['max_grade_pct']}%）" if climb_m is not None else "坡度數據未有提供")
-        )
-        l1_headline = f"往{mtr['name_tc']}站步行約 {walk_min} 分鐘（{mtr['walk_m']}m），{pain_txt}。"
-        bf_txt = "3D 行人網絡未覆蓋此點，回退至 LiDAR 裸地直線估算（未計天橋／扶手電梯）。"
-        hl_txt = ""
+            l1_level, l1_badge = "mid", "一般步程"
 
-    cen_txt = (
-        f"返中環每日來回 {cen_ann['daily_roundtrip_min']} 分鐘，一年約 {cen_ann['annual_hours']} 小時（≈ {cen_ann['annual_days']} 日）"
-        + (f"，港鐵八達通年費估算約 HK${cen_ann['annual_fare_hkd']:,}。" if cen_ann["annual_fare_hkd"] else "。")
-        if cen_ann else ""
-    )
-    l1_exp = (
-        f"{cen_txt} {hl_txt} {bf_txt} 320m 內有 {bus_gmb['bus_total']} 條巴士"
-        + (f"（{', '.join(bus_gmb['bus_routes'][:5])} 等）" if bus_gmb["bus_routes"] else "")
-        + f"及 {bus_gmb['gmb_total']} 條小巴。"
-        + (f" 800m 內有 {carparks['count_800m']} 個公眾停車場（{carparks['ev_count_800m']} 個設 EV 充電）。" if carparks["available"] else "")
-    )
-    cp_nearest = carparks["items"][0] if carparks.get("items") else None
-    layer_traffic = {
-        "id": "traffic", "group": "daily", "title_tc": "交通層（含 3D 行路痛苦指數）",
-        "level": l1_level, "badge_tc": l1_badge, "headline_tc": l1_headline, "explanation_tc": l1_exp,
-        "basis_tc": WALK_BASIS_TC,
-        "is_estimate": True, "nearest_mtr": nearest_mtrs, "elevation_profile": elev_prof,
-        "commute_annual": commute_annual, "bus_gmb": bus_gmb, "carparks": carparks,
-        "metrics": [
+        if is_3dpn:
+            if elev_prof["terrain_level"] == "good":
+                mech_note = "（站內／商場有扶手電梯或升降機代勞）" if (esc_n + lift_n) > 0 else ""
+                pain_txt = f"室外基本全平路（步行爬升 {climb_m:.0f}m，0 段樓梯，有蓋約 {cov_pct}%）{mech_note}"
+            elif elev_prof["terrain_level"] == "mid":
+                pain_txt = f"室外爬升約 {climb_m:.0f}m，途經 {stairs_n} 段樓梯（有蓋約 {cov_pct}%）"
+            else:
+                pain_txt = f"室外爬升約 {climb_m:.0f}m（≈{floors_eq} 層樓），途經 {stairs_n} 段樓梯（有蓋約 {cov_pct}%）"
+            l1_headline = f"往{mtr['name_tc']}站 3D 實行路線約 {walk_min} 分鐘（{mtr['walk_m']}m），{pain_txt}。"
+            bf_txt = (
+                f"無障礙路線：{bf_info['walk_m']}m（約 {bf_info['walk_min']} 分鐘，繞路 +{bf_info['detour_m']}m）。"
+                if bf_info.get("available") else "官方 3D 網絡暫未見全段無障礙路徑。"
+            )
+            hl_txt = f"經 {' → '.join(elev_prof['route_highlights'])}。" if elev_prof.get("route_highlights") else ""
+        else:
+            pain_txt = (
+                f"全平路（最多爬升 {climb_m:.0f}m）" if (climb_m is not None and climb_m <= 8)
+                else (f"要爬約 {floors_eq} 層樓高嘅斜路（總爬升 {climb_m:.0f}m，坡度估算約 {elev_prof['max_grade_pct']}%）" if climb_m is not None else "坡度數據未有提供")
+            )
+            l1_headline = f"往{mtr['name_tc']}站步行約 {walk_min} 分鐘（{mtr['walk_m']}m），{pain_txt}。"
+            bf_txt = "3D 行人網絡未覆蓋此點，回退至 LiDAR 裸地直線估算。"
+            hl_txt = ""
+
+        cen_txt = (
+            f"返中環每日來回 {cen_ann['daily_roundtrip_min']} 分鐘，一年約 {cen_ann['annual_hours']} 小時（≈ {cen_ann['annual_days']} 日）"
+            + (f"，港鐵八達通年費估算約 HK${cen_ann['annual_fare_hkd']:,}。" if cen_ann["annual_fare_hkd"] else "。")
+            if cen_ann else ""
+        )
+        l1_exp = (
+            f"{cen_txt} {hl_txt} {bf_txt} 350m 內有 {bus_gmb['bus_total']} 條巴士"
+            + (f"（{', '.join(bus_gmb['bus_routes'][:5])} 等）" if bus_gmb["bus_routes"] else "")
+            + f"及 {bus_gmb['gmb_total']} 條小巴。"
+            + (f" 800m 內有 {carparks['count_800m']} 個公眾停車場（{carparks['ev_count_800m']} 個設 EV 充電）。" if carparks["available"] else "")
+        )
+        l1_metrics = [
             {"label": "最近港鐵／3D步程", "value": f"{mtr['name_tc']} {walk_min}分（{mtr['walk_m']}m）"},
             {"label": "有蓋比例／室外爬升" if is_3dpn else "室外爬升 (LiDAR*)", "value": f"有蓋 {cov_pct}% · {climb_m:.0f}m" if is_3dpn else (f"{climb_m:.0f}m" if climb_m is not None else "未有提供")},
             {"label": "樓梯／扶手梯／🛗" if is_3dpn else "巴士／小巴 / 機場", "value": f"{stairs_n}梯 · {esc_n}扶 · {lift_n}🛗" if is_3dpn else f"{bus_gmb['bus_total']}/{bus_gmb['gmb_total']} 條 · {air_min or '--'}分"},
             {"label": "返中環年時間／車費*", "value": f"{cen_ann['annual_hours']}h ({cen_ann['annual_days']}日) / ${cen_ann['annual_fare_hkd']:,}" if cen_ann and cen_ann["annual_fare_hkd"] else "未有提供"},
-        ],
+        ]
+
+    cp_nearest = carparks["items"][0] if carparks.get("items") else None
+    layer_traffic = {
+        "id": "traffic", "group": "daily", "title_tc": "交通層（3D 行路痛苦指數／接駁）",
+        "level": l1_level, "badge_tc": l1_badge, "headline_tc": l1_headline, "explanation_tc": l1_exp,
+        "basis_tc": WALK_BASIS_TC,
+        "is_estimate": True, "is_non_mtr": is_non_mtr, "nearest_mtr": nearest_mtrs, "elevation_profile": elev_prof,
+        "commute_annual": commute_annual, "commute_hubs": commute_hubs, "bus_gmb": bus_gmb, "carparks": carparks,
+        "metrics": l1_metrics,
         "extra_note": f"最近停車場：{cp_nearest['name']} ({cp_nearest['dist_m']}m" + (f" · 空位 {cp_nearest['vacancy']}" if cp_nearest["vacancy"] is not None else "") + ")" if cp_nearest else "",
     }
 
     # ============================================================
-    # LAYER 2: 生活配套層 (+ 落樓 300m 生活圈 Feature E)
+    # LAYER 2: 生活配套層（官方 LCSD 康樂宜居 + FEHD 街市，即時顯示！）
     # ============================================================
-    if osm.get("available"):
-        c = osm["counts"]
-        mk = osm["markets"][0] if osm["markets"] else None
-        sm = osm["supermarkets"][0] if osm["supermarkets"] else None
-        pk = osm["parks"][0] if osm["parks"] else None
-        lib = osm["libraries"][0] if osm["libraries"] else None
-        sp = osm["sports"][0] if osm["sports"] else None
-        ess300 = c["essentials_300m"]
-        pts = (1 if (mk or sm) else 0) + (1 if pk else 0) + (1 if lib else 0) + (1 if sp else 0) + (1 if ess300 >= 3 else 0)
-        l2_level, l2_badge = ("good", "落樓齊備") if pts >= 4 else (("mid", "基本夠用") if pts >= 2 else ("poor", "補給偏少"))
-        l2_headline = f"落樓 300m 生活圈（超市／街市／藥房／便利店）估算 {ess300} 處；350m 食肆及服務約 {c['food_services_350m']} 處。"
-        l2_exp = f"街市／超市：{_fmt_poi(mk or sm)}；公園：{_fmt_poi(pk)}；圖書館：{_fmt_poi(lib)}；體育館：{_fmt_poi(sp)}。以上基於公開地圖 OSM 估算。"
-        l2_metrics = [
-            {"label": "300m 日常補給*", "value": f"超{c['supermarket_300m']} 街{c['market_300m']} 藥{c['pharmacy_300m']} 便{c['convenience_300m']}"},
-            {"label": "最近公園*", "value": _fmt_poi(pk)},
-            {"label": "最近圖書館*", "value": _fmt_poi(lib)},
-            {"label": "最近體育館*", "value": _fmt_poi(sp)},
-        ]
-    else:
-        ess300 = None
-        l2_level, l2_badge = "mid", "公開地圖繁忙"
-        l2_headline = "OpenStreetMap 暫時繁忙，生活配套距離未作推測。"
-        l2_exp = "未能連線時不會填寫假數字，請稍後再試。"
-        l2_metrics = [{"label": k, "value": "公開數據未有提供"} for k in ("300m 日常補給*", "最近公園*", "最近圖書館*", "最近體育館*")]
+    lib0 = off_facs["libraries"][0] if off_facs["libraries"] else None
+    sc0 = off_facs["sports"][0] if off_facs["sports"] else None
+    pk0 = (off_facs["parks"] + off_facs["rec_grounds"])
+    pk0.sort(key=lambda x: x["dist_m"])
+    pk_near = pk0[0] if pk0 else None
+    sp0 = off_facs["pools"][0] if off_facs["pools"] else None
+    pet0 = off_facs["pet_parks"][0] if off_facs["pet_parks"] else None
+    bch0 = off_facs["beaches"][0] if off_facs["beaches"] else None
+    mkt0 = off_facs["markets"][0] if off_facs["markets"] else None
+    rec_500 = off_facs["rec_500m"]
+    rec_1000 = off_facs["rec_1000m"]
+    green_pct = ozp.get("green_ratio_pct", 0) if ozp.get("available") else None
 
+    if rec_500 >= 3 or (rec_500 >= 2 and (green_pct or 0) >= 15):
+        rec_lv, rec_lbl = "good", "康樂休憩極佳"
+        rec_sum = f"500m 內有 {rec_500} 個官方康樂／公園設施（1km 內 {rec_1000} 個）" + (f"，周邊法定綠化／休憩佔約 {green_pct}%" if green_pct is not None else "") + " —— 落樓散步、跑步或帶小朋友放電非常宜居。"
+    elif rec_500 >= 1 or rec_1000 >= 3:
+        rec_lv, rec_lbl = "mid", "康樂配套足夠"
+        rec_sum = f"500m 內有 {rec_500} 個官方康樂／公園設施（1km 內 {rec_1000} 個）" + (f"，周邊法定綠化／休憩佔約 {green_pct}%" if green_pct is not None else "") + " —— 基本運動休憩方便。"
+    else:
+        rec_lv, rec_lbl = "poor", "康樂偏少"
+        rec_sum = f"500m 內官方康樂設施較少（{rec_500} 個；1km 內 {rec_1000} 個），建議實地確認屋苑會所或休憩空間。"
+
+    extra_rec = []
+    if sp0 and sp0["dist_m"] <= 1200:
+        extra_rec.append(f"泳池：{_fmt_poi(sp0)}")
+    if pet0 and pet0["dist_m"] <= 1000:
+        extra_rec.append(f"寵物共享公園：{_fmt_poi(pet0)}")
+    if bch0 and bch0["dist_m"] <= 1500:
+        extra_rec.append(f"泳灘：{_fmt_poi(bch0)}")
+
+    ess300 = osm["counts"]["essentials_300m"] if (with_osm and osm.get("available")) else None
+    ess_txt = (
+        f"超{osm['counts']['supermarket_300m']} 街{osm['counts']['market_300m']} 藥{osm['counts']['pharmacy_300m']} 便{osm['counts']['convenience_300m']}（食肆約{osm['counts']['food_services_350m']}）"
+        if (with_osm and osm.get("available")) else "街市即時載入；超／藥／便補充中…"
+    )
+    l2_level, l2_badge = rec_lv, rec_lbl
+    l2_headline = rec_sum
+    l2_exp = (
+        f"官方設施距離：圖書館 {_fmt_poi(lib0)}；體育館 {_fmt_poi(sc0)}；公園／遊樂場 {_fmt_poi(pk_near)}；公眾街市 {_fmt_poi(mkt0)}。"
+        + (f" {'；'.join(extra_rec)}。" if extra_rec else "")
+    )
     layer_amenities = {
-        "id": "amenities", "group": "daily", "title_tc": "生活配套層",
+        "id": "amenities", "group": "daily", "title_tc": "生活配套層（官方康樂宜居）",
         "level": l2_level, "badge_tc": l2_badge, "headline_tc": l2_headline, "explanation_tc": l2_exp,
-        "is_estimate": True, "essentials_300m": ess300, "metrics": l2_metrics,
+        "basis_tc": "香港特區政府 CSDI 官方資料集：康文署（圖書館、體育館、公園、泳池、康樂場地、寵物共享公園、泳灘）及食環署公眾街市；超／藥／食肆由 OpenStreetMap 背景補充。",
+        "is_estimate": False, "essentials_300m": ess300,
+        "recreation_livability": {
+            "rec_500m": rec_500, "rec_1000m": rec_1000, "ozp_green_ratio_pct": green_pct,
+            "level": rec_lv, "label_tc": rec_lbl, "summary_tc": rec_sum,
+            "nearest_pool": sp0, "nearest_pet_park": pet0, "nearest_beach": bch0,
+        },
+        "metrics": [
+            {"label": "官方公園／休憩 (LCSD)", "value": _fmt_poi(pk_near)},
+            {"label": "體育館／圖書館 (LCSD)", "value": f"{sc0['dist_m']}m / {lib0['dist_m']}m" if (sc0 and lib0) else (_fmt_poi(sc0 or lib0))},
+            {"label": "公眾街市 (FEHD)", "value": _fmt_poi(mkt0)},
+            {"label": "300m 日常補給 (OSM*)", "value": ess_txt},
+        ],
     }
 
     # ============================================================
@@ -1763,105 +2255,51 @@ def build_report(
     }
 
     # ============================================================
-    # LAYER 4: 環境舒適層 (D: 24h 壓力 + K: 日照同西斜估算)
+    # LAYER 4: 環境舒適層 (D: 24h 壓力 + K: 日照同西斜估算 — progressive!)
     # ============================================================
-    if osm.get("available"):
-        c = osm["counts"]
-        cpark = osm["country_parks"][0] if osm["country_parks"] else None
-        pk_env = osm["parks"][0] if osm["parks"] else None
-        stress = 0
-        alerts = []
-        if c["major_roads_180m"] > 0:
-            stress += 2
-            alerts.append(f"近主幹道{'（' + '、'.join(osm['major_road_names']) + '）' if osm['major_road_names'] else ''}")
-        if c["elevated_rail_180m"] > 0:
-            stress += 2; alerts.append("180m 內有架空鐵路")
-        elif c["railway_180m"] > 0:
-            stress += 1; alerts.append("180m 內近鐵路")
-        if c["fire_station_250m"] > 0:
-            stress += 1; alerts.append("250m 內有消防局（留意夜間出車響咹）")
-        if c["school_120m"] > 0:
-            stress += 1; alerts.append("120m 內有學校（留意早會鐘聲）")
-        if flight["near_corridor"]:
-            stress += 1; alerts.append("靠近機場航道*")
-        if c["tunnel_350m"] > 0:
-            stress += 1; alerts.append("350m 內有隧道口／排風風險")
-        if c["industrial_350m"] > 0:
-            stress += 1; alerts.append("350m 內有工業區")
-        if c["waste_or_bus_350m"] > 0:
-            stress += 1; alerts.append(f"近{'／'.join(osm['waste_bus_labels']) or '巴士總站／廢物設施'}")
-
-        l4_level, l4_badge = ("poor", "壓力偏高") if stress >= 4 else (("mid", "留意時段") if stress >= 2 else ("good", "相對寧靜"))
-        l4_headline = f"按距離估算偵測到：{'；'.join(alerts[:3])}。" if alerts else "180–350m 內未見明顯主幹道、架空鐵路、消防局或隧道／工業區。"
-
-        dens = c["buildings_100m"]
-        west_b = c["west_buildings_90m"]
-        sun_hint = (
-            f"低層採光較易被遮擋（100m 內約 {dens} 幢樓）" if dens >= 14
-            else f"周邊密度較低（100m 內約 {dens} 幢樓）"
-        )
-        west_hint = (
-            "西面遮擋較少，向西單位下午西斜曝曬較明顯（建議下午 3–5 時睇樓）"
-            if west_b <= 3 else f"西面約有 {west_b} 幢鄰近建築可作部分遮擋，實際視乎樓層與坐向"
-        )
-        l4_exp = (
-            f"日照與西斜（估算）：{sun_hint}；{west_hint}。"
-            f" 綠化／郊野：{_fmt_poi(cpark or pk_env)}。"
-            " ⚠ 噪音、空氣及日照均按公開地圖距離估算，並非實測數據；強烈建議平日及夜晚親身去睇一次。"
-        )
-        l4_metrics = [
-            {"label": "主幹道／鐵路 (180m*)", "value": f"{c['major_roads_180m']} / {c['railway_180m']}（架空{c['elevated_rail_180m']}）"},
-            {"label": "消防局／學校／總站*", "value": f"{c['fire_station_250m']} / {c['school_120m']} / {c['waste_or_bus_350m']}"},
-            {"label": "隧道／工業／航道*", "value": f"{c['tunnel_350m']} / {c['industrial_350m']} / {'近' if flight['near_corridor'] else '遠'}"},
-            {"label": "西斜／採光遮擋*", "value": "西斜較明顯" if west_b <= 3 else "西面有遮擋"},
-        ]
-    else:
-        stress = 0
-        l4_level, l4_badge = "mid", "待查（離線）"
-        l4_headline = "公開地圖暫時繁忙；按距離估算未作推測。"
-        l4_exp = f"{flight['note_tc']} 建議平日早晚親身聽噪音及確認西斜坐向。"
-        l4_metrics = [{"label": k, "value": "公開數據未有提供"} for k in ("主幹道／鐵路*", "消防局／學校／總站*", "隧道／工業／航道*", "西斜／採光遮擋*")]
-
-    layer_env = {
-        "id": "environment", "group": "daily", "title_tc": "環境舒適層（24h・西斜估算）",
-        "level": l4_level, "badge_tc": l4_badge, "headline_tc": l4_headline, "explanation_tc": l4_exp,
-        "is_estimate": True, "stress_score": stress, "metrics": l4_metrics,
-    }
+    layer_env = _build_env_layer(osm, flight, pending=(not with_osm))
+    stress = int(layer_env.get("stress_score") or 0)
+    l4_level = layer_env["level"]
+    l4_headline = layer_env["headline_tc"]
 
     # ============================================================
-    # LAYER 5: 樓宇同社區層（密度與睇樓自查）
+    # LAYER 5: 樓宇同社區層（BD 近期入伙紙 + HAD 業委會 + 密度自查）
     # ============================================================
-    if osm.get("available"):
+    bd_items = bd_op.get("items", []) if bd_op.get("available") else []
+    had_items = had_oc.get("items", []) if had_oc.get("available") else []
+    bd_txt = f"150m 內近年入伙新盤：{bd_items[0]['year']}年 {bd_items[0]['op_no']}（{bd_items[0]['units']}伙）" if bd_items else "150m 內未見近年新發入伙紙（BDMD56）"
+    had_txt = f"業委會：{had_items[0]['ocomm_tc']}" if had_items else "未匹配到民政處名單（請上 BMIS 查立案法團）"
+
+    if with_osm and osm.get("available"):
         dens_v = osm["counts"]["buildings_100m"]
         comm_list = osm["community"]
         dens_lbl = "高密度市區" if dens_v >= 14 else ("中等密度" if dens_v >= 7 else "低／中密度")
         l5_level, l5_badge = ("mid" if dens_v >= 14 else "good"), dens_lbl
-        l5_headline = f"100m 內建築密度屬「{dens_lbl}」（估算 {dens_v} 幢）；1km 內社區設施 {len(comm_list)} 處。"
+        l5_headline = f"100m 內建築密度屬「{dens_lbl}」（估算 {dens_v} 幢）；{bd_txt}。"
         l5_exp = (
-            f"最近社區設施：{_fmt_poi(comm_list[0] if comm_list else None)}。"
-            " 免費公開數據暫未涵蓋個別大廈樓齡、入伙年份、強制驗樓進度及大廈管理基金；如目標樓盤樓齡近或過 30 年，睇樓時務必向管理處／土地註冊處／屋宇署「百樓圖網」查核強制驗樓（MBIS）與大維修夾錢預算。"
+            f"最近社區設施：{_fmt_poi(comm_list[0] if comm_list else None)}。民政處大廈紀錄：{had_txt}。"
+            " 舊樓樓齡、強制驗樓進度及大維修基金仍須透過屋宇署「百樓圖網」／土地註冊處／管理處核實。"
         )
-        l5_metrics = [
-            {"label": "100m 建築密度*", "value": f"{dens_v} 幢（{dens_lbl}）"},
-            {"label": "最近社區設施*", "value": _fmt_poi(comm_list[0] if comm_list else None)},
-            {"label": "樓齡／大維修儲備", "value": "公開 API 未覆蓋（需自查）"},
-            {"label": "官方自查渠道", "value": "屋宇署百樓圖網／土地註冊處"},
-        ]
+        dens_metric = f"{dens_v} 幢（{dens_lbl}）"
+        comm_metric = _fmt_poi(comm_list[0] if comm_list else None)
     else:
-        l5_level, l5_badge = "mid", "部分待查"
-        l5_headline = "樓齡及屋苑規模暫無統一免費公開 API；請查官方紀錄。"
-        l5_exp = "如樓齡近 30 年，請向管理處或屋宇署「百樓圖網」確認強制驗樓進度及大維修夾錢預算。"
-        l5_metrics = [
-            {"label": "100m 建築密度*", "value": "公開數據未有提供"},
-            {"label": "最近社區設施*", "value": "公開數據未有提供"},
-            {"label": "樓齡／大維修儲備", "value": "公開 API 未覆蓋（需自查）"},
-            {"label": "官方自查渠道", "value": "屋宇署百樓圖網／土地註冊處"},
-        ]
+        l5_level, l5_badge = "mid", ("有新盤／法團紀錄" if (bd_items or had_items) else "官方查核入口")
+        l5_headline = f"{bd_txt}；{had_txt}。"
+        l5_exp = "如目標樓盤樓齡近或過 30 年，睇樓時務必向管理處／屋宇署「百樓圖網」／民政處大廈管理資訊系統查核強制驗樓（MBIS）、法團運作及大維修夾錢預算。"
+        dens_metric = "背景補充中…" if not with_osm else "公開數據未有提供"
+        comm_metric = "背景補充中…" if not with_osm else "公開數據未有提供"
 
     layer_community = {
-        "id": "building_community", "group": "daily", "title_tc": "樓宇同社區層（密度與自查）",
+        "id": "building_community", "group": "daily", "title_tc": "樓宇同社區層（法團與自查）",
         "level": l5_level, "badge_tc": l5_badge, "headline_tc": l5_headline, "explanation_tc": l5_exp,
-        "is_estimate": True, "metrics": l5_metrics,
+        "basis_tc": "屋宇署新落成樓宇佔用許可證 (CSDI BDMD56) 及民政事務總署私人大廈資料庫 (CSDI OCOMM_INDEX)；建築密度由 OSM 補充。",
+        "is_estimate": True, "bd_recent_op": bd_items, "had_ocomm": had_items,
+        "metrics": [
+            {"label": "近年入伙紙 (BD 150m)", "value": f"{bd_items[0]['year']}年 ({bd_items[0]['dist_m']}m)" if bd_items else "未見近年新盤"},
+            {"label": "業委會紀錄 (HAD 100m)", "value": had_items[0]["ocomm_tc"] if had_items else "請查 BMIS"},
+            {"label": "100m 建築密度*", "value": dens_metric},
+            {"label": "官方自查渠道", "value": "屋宇署百樓圖網／HAD BMIS"},
+        ],
     }
 
     # ============================================================
@@ -1911,7 +2349,7 @@ def build_report(
 
     # Feature C: Route cut-off check (building dry, but route to MTR floods)
     mtr_hs_near = any(haversine_m(mtr["lat"], mtr["lng"], float(hs["lat"]), float(hs["lng"])) <= 300 for hs in hydro.hotspots)
-    route_cutoff_risk = (p200_pt < 0.15) and (route_max_pluv >= 0.30 or mtr_hs_near)
+    route_cutoff_risk = (not is_non_mtr) and (p200_pt < 0.15) and (route_max_pluv >= 0.30 or mtr_hs_near)
 
     rank = {"low": 0, "mid": 1, "high": 2}
     flood_level = ["low", "mid", "high"][max(rank[coastal_risk], rank[pluvial_risk])]
@@ -2017,60 +2455,63 @@ def build_report(
     }
 
     # ============================================================
-    # LAYER 8: 未來情境層 (B: 官方城規會 OZP 200m 翻譯，風險提示非預測)
+    # LAYER 8: 未來情境層（官方規劃申請 S12A/S16 + CEDD/HyD/DevB/DSD 工程）
     # ============================================================
     dev_zones = ozp.get("dev_risk_zones", []) if ozp.get("available") else []
     grn_zones = ozp.get("green_zones", []) if ozp.get("available") else []
     dev_labels = [translate_ozp_code(z)["display_tc"] for z in dev_zones]
     grn_labels = [translate_ozp_code(z)["display_tc"] for z in grn_zones]
-    has_ozp_risk = any(z.upper().startswith(("CDA", "G/IC", "GIC")) for z in dev_zones)
+    tpb_items = tpb_apps.get("items", []) if tpb_apps.get("available") else []
+    has_cda = any(z.upper().startswith("CDA") for z in dev_zones)
+    near_pub_hsg = [w for w in planned_works if "公營房屋" in w.get("category_tc", "") and w["dist_m"] <= 650]
+    has_real_dev_flag = bool(tpb_items) or has_cda or bool(near_pub_hsg)
 
-    if len(near_projects) >= 2 or (has_ozp_risk and near_projects):
-        l8_level, l8_badge = "mid", "發展留意較多"
-    elif near_projects or has_ozp_risk or near_dsd_works:
-        l8_level, l8_badge = "mid", "有規劃風險提示"
+    if tpb_items or (has_cda and planned_works):
+        l8_level, l8_badge = "mid", f"見 {len(tpb_items)} 宗規劃申請" if tpb_items else "留意綜合發展區"
+    elif planned_works or has_cda:
+        l8_level, l8_badge = "mid", f"鄰近 {len(planned_works)} 項官方工程"
     else:
         l8_level, l8_badge = "good", "周邊用途較穩"
 
-    if ozp.get("available") and dev_labels:
-        l8_headline = f"法定 OZP（{ozp['plan_no']}）200m 內見 {'、'.join(dev_labels[:3])} —— 提示將來或有地盤／遮景風險，睇樓必查。"
-    elif near_projects:
-        l8_headline = f"鄰近已公布項目「{near_projects[0]['name_tc']}」（約 {near_projects[0]['dist_m']}m，{near_projects[0]['status_tc']}）。"
+    if tpb_items:
+        l8_headline = f"250m 內見 {len(tpb_items)} 宗城規會規劃申請（最新：{tpb_items[0]['case_no']} · {tpb_items[0]['type_tc']}）—— 睇樓必查。"
+    elif planned_works:
+        w0 = planned_works[0]
+        l8_headline = f"附近有 {len(planned_works)} 項官方規劃／進行中工程（最近：{w0['name_tc']}，{w0['dist_m']}m）。"
+    elif ozp.get("available") and has_cda:
+        l8_headline = f"法定 OZP（{ozp['plan_no']}）200m 內見綜合發展區（CDA），具大型重建／遮景風險提示。"
     elif ozp.get("available") and grn_labels:
-        l8_headline = f"法定 OZP（{ozp['plan_no']}）200m 內見 {'、'.join(grn_labels[:3])}，遮景風險相對較低。"
+        l8_headline = f"法定 OZP（{ozp['plan_no']}）200m 內見 {'、'.join(grn_labels[:2])}，未見近期城規改劃申請。"
     else:
-        l8_headline = "周邊 1.5–1.8km 內未見大型已公布新鐵路／填海計劃。"
+        l8_headline = "周邊 1.4–1.8km 內未見大型官方進行中／規劃工程或城規申請。"
 
     fut_parts = []
     if ozp.get("available"):
         sz = ozp.get("site_zone")
         if sz:
             fut_parts.append(f"本址屬「{translate_ozp_code(sz['zone'], sz['desc_tc'])['display_tc']}」。")
-        if dev_zones:
-            notes = list(dict.fromkeys(translate_ozp_code(z)["note_tc"] for z in dev_zones[:3]))
-            fut_parts.append(f"留意用途解釋：{'；'.join(notes)}。")
-        fut_parts.append("OZP 用途可修訂，發展時間亦無保證，以上僅屬風險提示而非預測。")
-    if near_projects:
-        fut_parts.append(f"已公布基建／項目：{near_projects[0]['name_tc']}（{near_projects[0]['status_tc']}）。")
-    if near_dsd_works:
-        fut_parts.append(f"1.5km 內有 {len(near_dsd_works)} 項渠務署排水改善工程。")
+        if dev_zones and not has_real_dev_flag:
+            fut_parts.append("200m 內雖有商業或社區用途，但現場可能為已建成商場／學校，睇樓時確認是否空地或舊樓。")
+        fut_parts.append("OZP 用途可修訂，工程時間亦無保證，以上僅供客觀篩選參考。")
+    if planned_works:
+        fut_parts.append(f"下面可直接點擊官方專頁查閱 {len(planned_works)} 項工程詳情（CEDD／路政署／渠務署／發展局）。")
     fut_parts.append("保險／按揭：買樓前請向銀行及保險公司問清楚水浸／惡劣天氣承保與估價條款（不作結論）。")
 
     layer_future = {
-        "id": "future", "group": "pro", "title_tc": "未來情境層（OZP 人話翻譯）",
+        "id": "future", "group": "pro", "title_tc": "未來情境層（規劃申請與官方工程）",
         "level": l8_level, "badge_tc": l8_badge, "headline_tc": l8_headline, "explanation_tc": " ".join(fut_parts),
-        "basis_tc": "城規會法定分區計劃大綱圖 (TPB OZP_PLAN_CSDI) 公開 GIS 多邊形（200m 半徑比對，HK1980 坐標系）＋公開施政報告基建清單。",
-        "is_estimate": False, "projects": near_projects[:4], "dsd_works": near_dsd_works[:3], "ozp": ozp,
+        "basis_tc": "城規會法定大綱圖 (TPB OZP_PLAN_CSDI) + 規劃申請 (APP_AMEND_CSDI S12A/S16) + CEDD 主要工程 + 路政署道路／無障礙／隔音工程 + 發展局公營房屋用地 + 渠務署防洪工程。",
+        "is_estimate": False, "projects": planned_works[:6], "tpb_apps": tpb_items, "ozp": ozp,
         "metrics": [
             {"label": "OZP 圖則編號", "value": f"{ozp['plan_no']} {ozp['plan_name_tc']}" if ozp.get("available") else "未有提供"},
-            {"label": "200m 綠化／休憩", "value": "、".join(grn_labels[:2]) if grn_labels else ("無" if ozp.get("available") else "未有提供")},
-            {"label": "200m 留意用途", "value": "、".join(dev_labels[:2]) if dev_labels else ("無" if ozp.get("available") else "未有提供")},
-            {"label": "大型公開規劃項目", "value": f"{len(near_projects)} 項"},
+            {"label": "250m 城規申請", "value": f"{len(tpb_items)} 宗（S12A/S16）" if tpb_apps.get("available") else "待查"},
+            {"label": "附近官方計劃工程", "value": f"{len(planned_works)} 項（附網址）"},
+            {"label": "200m 綠化／休憩佔比", "value": f"約 {ozp['green_ratio_pct']}%" if ozp.get("available") else "未有提供"},
         ],
     }
 
     # ============================================================
-    # Feature H: 紅旗一覽 (placed at very top — honest if none!)
+    # Feature H: 紅旗一覽 (refined — zero wolf-cry on mature built-up C/GIC!)
     # ============================================================
     red_flags: list[dict[str, str]] = []
     if flood_level == "high":
@@ -2078,7 +2519,7 @@ def build_report(
     elif route_cutoff_risk:
         rf_t = "屋苑本點乾爽，但黑雨出入路線留意積水" if flood_level == "low" else "黑雨往港鐵沿路留意積水封路"
         red_flags.append({"tone": "mid", "title": rf_t, "text": f"往{mtr['name_tc']}站室外沿路 200 年暴雨模擬積水最高 {route_max_pluv:.2f}m（或近港鐵出入口水浸熱點）。"})
-    if elev_prof["terrain_level"] == "poor":
+    if (not is_non_mtr) and elev_prof["terrain_level"] == "poor":
         rf_src = "地政總署 3D 行人網絡" if is_3dpn else "LiDAR 估算"
         rf_detail = (
             f"{rf_src}：室外爬升 {climb_m:.0f}m，途經 {stairs_n} 段樓梯，長者或推 BB 車務必實地試行。"
@@ -2091,10 +2532,20 @@ def build_report(
         )
         red_flags.append({"tone": "mid", "title": rf_title, "text": rf_detail})
     if slopes50.get("available") and (slopes50.get("private_count") or 0) > 0:
-        red_flags.append({"tone": "mid", "title": f"50m 內疑有 {slopes50['private_count']} 個私人維修斜坡", "text": "有機會涉及業主攤分斜坡維修費（坡費），簽約前必查大廈公契。"})
-    if has_ozp_risk:
-        ozp_rf_str = "、".join(dev_labels[:2])
-        red_flags.append({"tone": "mid", "title": f"隔離 200m 見 {ozp_rf_str} 等潛在發展用途", "text": "屬風險提示（非預測）：未來如有重建或發展或影響景觀，睇樓宜留意周邊空地／舊設施動向。"})
+        priv_nos = [it["slope_no"] for it in slopes50.get("items", []) if it["is_private"]][:3]
+        no_str = f"（如 {', '.join(priv_nos)}）" if priv_nos else ""
+        red_flags.append({"tone": "mid", "title": f"50m 內疑有 {slopes50['private_count']} 個私人維修斜坡{no_str}", "text": "有機會涉及業主攤分斜坡維修費（坡費），簽約前必查大廈公契及 CEDD 斜坡系統。"})
+    if tpb_items:
+        red_flags.append({"tone": "mid", "title": f"250m 內有 {len(tpb_items)} 宗城規會規劃申請（{tpb_items[0]['case_no']}）", "text": f"{tpb_items[0]['type_tc']}：{tpb_items[0]['use_tc'][:48]} —— 睇樓前建議查閱城規會申請詳情。"})
+    elif has_cda:
+        red_flags.append({"tone": "mid", "title": "隔離 200m 見綜合發展區（CDA）", "text": "屬潛在大型重建／遮景風險提示（非預測），睇樓宜留意周邊空地動向。"})
+    elif near_pub_hsg:
+        ph = near_pub_hsg[0]
+        red_flags.append({"tone": "mid", "title": f"650m 內有擬建公營房屋用地（{ph['dist_m']}m）", "text": f"{ph['name_tc']} · {ph['status_tc']}，留意日後施工期及景觀／人口變化。"})
+    if stress >= 4:
+        red_flags.append({"tone": "high", "title": "24 小時噪音／空氣壓力偏高", "text": l4_headline})
+    if h1["drive_min"] > 20 or h1["ferry_required"]:
+        red_flags.append({"tone": "mid", "title": f"最近急症室車程偏長（估算 {h1['drive_min']} 分鐘）", "text": f"最近為{h1['name_tc']}，如有長輩或幼兒需留意醫療通勤時間。"})
     if stress >= 4:
         red_flags.append({"tone": "high", "title": "24 小時噪音／空氣壓力偏高", "text": l4_headline})
     if h1["drive_min"] > 20 or h1["ferry_required"]:
@@ -2104,73 +2555,96 @@ def build_report(
     # Feature I: 適合邊種人 (NO total score!)
     # ============================================================
     suitable_for, think_twice_for = [], []
-    if elev_prof["terrain_level"] == "good" and walk_min <= 8:
+    if (not is_non_mtr) and elev_prof["terrain_level"] == "good" and walk_min <= 8:
         suitable_for.append("推 BB 車、帶長輩同行或唔想行斜路嘅家庭")
-    if cen_ann and cen_ann["one_way_min"] <= 35:
+    if rec_500 >= 2:
+        suitable_for.append(f"鍾意落樓散步、跑步或運動嘅住客（500m 內 {rec_500} 個官方康樂場地）")
+    if cen_ann and cen_ann["one_way_min"] <= 35 and not is_non_mtr:
         suitable_for.append(f"中環／港島上班族（一年通勤約 {cen_ann['annual_days']} 日）")
     if poa_code:
         suitable_for.append(f"睇重 {poa_code} 小一／{sec['code'] if sec else ''} 中學校網嘅家庭")
     if carparks.get("available") and carparks["ev_count_800m"] >= 1:
         suitable_for.append("揸電動車、重視附近公眾充電配套嘅車主")
-    if osm.get("available") and (osm["parks"] or osm["country_parks"]):
-        suitable_for.append("放假鍾意落樓散步、跑步或行山嘅人")
-    if l4_level == "good":
-        suitable_for.append("追求相對寧靜居住環境嘅住客")
     if not suitable_for:
         suitable_for.append("願意以通勤／地形換取特定屋苑或樓價條件嘅買家")
 
-    if elev_prof["terrain_level"] == "poor":
-        think_twice_for.append("行動不便長輩、或每日推 BB 車／搬重物嘅家庭（斜路較吃力）")
+    if (not is_non_mtr) and elev_prof["terrain_level"] == "poor":
+        think_twice_for.append("行動不便長輩、或每日推 BB 車／搬重物嘅家庭（斜路或樓梯較吃力）")
     if flood_level == "high" or route_cutoff_risk:
         think_twice_for.append("對打風黑雨積水、地庫浸車或封路零容忍嘅買家")
     if stress >= 3:
         think_twice_for.append("夜瞓淺眠、對車聲／鐵路／消防局出車聲敏感嘅住客")
     if h1["drive_min"] > 18 or h1["ferry_required"]:
         think_twice_for.append("同高齡長輩或幼童同住、希望 15 分鐘內去到急症室嘅家庭")
-    if has_ozp_risk:
+    if tpb_items or has_cda or near_pub_hsg:
         think_twice_for.append("買入時極度依賴現有永久開揚景觀、唔想面對地盤工程嘅人")
     if not think_twice_for:
-        think_twice_for.append("對樓齡及大維修基金極敏感嘅買家（公開數據未覆蓋樓齡，請務必自行核實）")
+        think_twice_for.append("對樓齡及大維修基金極敏感嘅買家（請透過屋宇署百樓圖網核實）")
 
-    # ============================================================
-    # Feature L: 十年後嘅你 (Product Soul)
-    # ============================================================
+    # Feature L: 十年後嘅你
     walk_ty = (
-        f"「室外爬升 {climb_m:.0f}m／{stairs_n} 段樓梯」到時仲輕鬆唔輕鬆？"
-        if (is_3dpn and elev_prof["terrain_level"] != "good")
-        else (f"「{climb_m:.0f}m 斜路」到時仲輕鬆唔輕鬆？" if (climb_m and climb_m > 10) else "平路／扶手電梯優勢可能會越嚟越值錢。")
+        "接駁巴士或渡輪時間會唔會越嚟越吃力？" if is_non_mtr
+        else (f"「室外爬升 {climb_m:.0f}m／{stairs_n} 段樓梯」到時仲輕鬆唔輕鬆？"
+              if (is_3dpn and elev_prof["terrain_level"] != "good")
+              else (f"「{climb_m:.0f}m 斜路」到時仲輕鬆唔輕鬆？" if (climb_m and climb_m > 10) else "平路／扶手電梯優勢可能會越嚟越值錢。"))
     )
+    mtr_name_tc = mtr["name_tc"]
+    walk_lead = "出入" if is_non_mtr else f"由{mtr_name_tc}站行返嚟嘅"
     ten_years_tc = (
-        f"試想像十年後：屋企長輩行路可能慢咗，今日由{mtr['name_tc']}站行返嚟嘅"
-        + walk_ty
-        + f" 小朋友長大後，{sec['code'] if sec else '本區'}中學校網同去{h1['name_tc']}嘅 {h1['drive_min']} 分鐘車程仲啱唔啱用？"
-        + (f" 如果你呢十年都要返中環，每日多或少十分鐘，十年累積就係幾十日人生。" if cen_ann else "")
-        + " 買樓唔係買今日睇樓嗰 15 分鐘，而係買未來十幾年每日嘅體感。"
+        f"試想像十年後：屋企長輩行路可能慢咗，今日{walk_lead}{walk_ty}"
+        f" 小朋友長大後，{sec['code'] if sec else '本區'}中學校網同去{h1['name_tc']}嘅 {h1['drive_min']} 分鐘車程仲啱唔啱用？"
+        " 買樓唔係買今日睇樓嗰 15 分鐘，而係買未來十幾年每日嘅體感。"
     )
 
-    # Checklist (5–8 items)
+    # Actionable Address-Specific Checklist + AA Question Script + Official Links
     checklist: list[dict[str, str]] = [
         {"tag": "水浸／地庫", "q": "問管理處：2023 年世紀黑雨及颱風期間，大堂、地庫停車場及電掣房浸過未？有冇擋水板或升級抽水泵？"},
-        {"tag": "渠務／斷路", "q": "確認屋苑及附近出入馬路／港鐵出口喺暴雨時有冇試過積水斷路，以及渠道清淤責任。"},
-        {"tag": "30年大維修", "q": "問清楚屋苑樓齡係咪接近或過咗 30 年？強制驗樓／大維修做咗未、儲備金夠唔夠、預計要夾幾多？"},
-        {"tag": "噪音與西斜", "q": "最好喺平日返工時間、夜晚同下午 3–5 時各睇一次：聽實測噪音、聞有冇氣味，並確認實際坐向會唔會西斜。"},
-        {"tag": "保險與按揭", "q": "落訂前向銀行確認估價，並向保險公司問清楚火險／家居保包唔包水浸、倒灌及惡劣天氣損毀？"},
+        {"tag": "樓齡／大維修", "q": "問清楚樓齡係咪接近或過 30 年？強制驗樓（MBIS）／大維修做咗未、管理基金夠唔夠、預計要夾幾多？"},
     ]
+    if route_cutoff_risk:
+        checklist.append({"tag": "黑雨斷路", "q": f"確認屋苑往{mtr['name_tc']}站沿路及港鐵出口喺暴雨時有冇試過積水封路。"})
     if slopes50.get("available") and (slopes50.get("count_50m") or 0) > 0:
-        checklist.append({"tag": "坡費責任", "q": f"向業主／管理處核實 50m 內註冊斜坡（共 {slopes50['count_50m']} 個）邊幅屬業主負責維修及未來 5 年坡費估算。"})
-    if has_ozp_risk or near_projects:
-        checklist.append({"tag": "隔離地盤", "q": "查清楚周邊空地／法定規劃留意地段（綜合發展區、政府／機構／社區）同鄰近發展項目嘅最新城規申請及預計施工期。"})
+        snos = [it["slope_no"] for it in slopes50.get("items", []) if it["is_private"]][:3] or [it["slope_no"] for it in slopes50.get("items", [])][:3]
+        checklist.append({"tag": "坡費責任", "q": f"核實 50m 內 CEDD 註冊斜坡（共 {slopes50['count_50m']} 個，如 {', '.join(snos)}）邊幅屬業主負責維修及未來 5 年坡費估算。"})
+    if tpb_items:
+        checklist.append({"tag": "城規申請", "q": f"問清楚周邊城規申請 {tpb_items[0]['case_no']}（{tpb_items[0]['type_tc']}）最新進展及對本單位景觀／噪音影響。"})
+    elif planned_works:
+        checklist.append({"tag": "附近工程", "q": f"問清楚附近官方工程「{planned_works[0]['name_tc']}」（{planned_works[0]['dept']}）嘅最新圍封範圍同竣工日期。"})
+    checklist.append({"tag": "噪音與西斜", "q": "平日返工時間、夜晚同下午 3–5 時各睇一次：聽實測噪音、聞有冇氣味，並確認實際座向會唔會西斜。"})
+    checklist.append({"tag": "保險與按揭", "q": "落訂前向銀行確認估價，並向保險公司問清楚火險／家居保包唔包水浸、倒灌及惡劣天氣損毀？"})
     checklist = checklist[:8]
 
-    lib_sports = (osm.get("libraries", []) if osm.get("available") else []) + (osm.get("sports", []) if osm.get("available") else [])
-    mkt_super = (osm.get("markets", []) if osm.get("available") else []) + (osm.get("supermarkets", []) if osm.get("available") else [])
+    aa_lines = [f"你好，我考慮緊【{name}】，睇樓前想先同你／業主確認幾樣嘢："]
+    for i, it in enumerate(checklist[:5], 1):
+        aa_lines.append(f"{i}. [{it['tag']}] {it['q']}")
+    aa_lines.append("唔該晒！")
+    aa_script_tc = "\n".join(aa_lines)
+
+    official_links = [
+        {"label_tc": f"城規會 OZP 法定圖則（{ozp['plan_no']}）" if ozp.get("available") else "城規會法定圖則查詢", "url": URL_TPB_OZP, "desc_tc": "查閱土地用途註釋及規劃申請"},
+        {"label_tc": "土木工程拓展署 (CEDD) 主要工程", "url": URL_CEDD_PROJECTS, "desc_tc": "核實附近政府基建及施工時間表"},
+        {"label_tc": "屋宇署百樓圖網 (BRAVO)", "url": URL_BD_BRAVO, "desc_tc": "查閱建築圖則、入伙年份及驗樓紀錄"},
+        {"label_tc": "民政事務總署大廈管理資訊 (BMIS)", "url": URL_HAD_BMIS, "desc_tc": "查閱立案法團及大廈管理資料"},
+    ]
+    if slopes50.get("available") and (slopes50.get("count_50m") or 0) > 0:
+        official_links.insert(1, {"label_tc": "CEDD 香港斜坡安全資訊", "url": URL_CEDD_HKSS, "desc_tc": f"輸入斜坡編號（共 {slopes50['count_50m']} 幅）查維修責任"})
+
+    viewing_schedule_tc = _build_viewing_schedule(osm, bool(layer_env.get("west_sun_exposed")), is_non_mtr)
+
+    lib_sports = off_facs["libraries"] + off_facs["sports"] + off_facs["pools"]
+    parks_all = off_facs["parks"] + off_facs["rec_grounds"][:4] + off_facs["pet_parks"][:3] + off_facs["beaches"][:2]
+    mkt_super = off_facs["markets"] + (osm.get("supermarkets", []) if with_osm and osm.get("available") else [])
 
     report = {
         "address": {"name_tc": name, "sub_tc": sub, "lat": round(lat, 6), "lng": round(lng, 6)},
         "generated_at": datetime.now(HKT).strftime("%Y-%m-%d %H:%M"),
+        "osm_pending": (not with_osm),
         "red_flags": red_flags[:4],
         "no_red_flags_tc": "暫未從公開數據發現明顯紅旗；仍建議平日早晚親身睇樓，核實單位樓齡、管理費及實際座向。" if not red_flags else "",
         "persona_fit": {"suitable_for": suitable_for[:4], "think_twice_for": think_twice_for[:4]},
+        "viewing_schedule_tc": viewing_schedule_tc,
+        "aa_script_tc": aa_script_tc,
+        "official_links": official_links,
         "ten_years_prompt": {"title_tc": "十年後嘅你，仲覺得呢度啱住嗎？", "text_tc": ten_years_tc},
         "layers": [
             layer_traffic, layer_amenities, layer_school, layer_env,
@@ -2189,25 +2663,28 @@ def build_report(
             "hotspots": near_hotspots[:4],
             "coastal_areas": near_coastal[:3],
             "ozp_polygons": ozp.get("polygons", []) if ozp.get("available") else [],
+            "planned_works": planned_works[:8],
+            "tpb_apps": tpb_items,
             "facilities": {
                 "carparks": carparks.get("items", []),
                 "lib_sports": lib_sports,
-                "parks": osm.get("parks", []) if osm.get("available") else [],
+                "parks": parks_all,
                 "markets_supermarkets": mkt_super,
-                "kindergartens": osm.get("kindergartens", []) if osm.get("available") else [],
-                "clinics_hospitals": osm.get("clinics_hospitals", []) if osm.get("available") else [],
+                "kindergartens": osm.get("kindergartens", []) if (with_osm and osm.get("available")) else [],
+                "clinics_hospitals": osm.get("clinics_hospitals", []) if (with_osm and osm.get("available")) else [],
             },
         },
         "sources": [
             "地政總署 3D 行人網絡路線搜尋 API (CSDI 3D Pedestrian Network / Walkin' HK PedRoute)",
             "地政總署 5m/35m LiDAR DTM (Whole_HK_DTM_5m) 及地理資訊地圖 API",
-            "城規會法定分區計劃大綱圖 (TPB OZP_PLAN_CSDI) 公開 GIS",
-            "土木工程拓展署 (CEDD) 已登記人造斜坡名單 (50m 範圍，CSDI)",
-            "運輸署巴士／小巴路線 (JSON_BUS/JSON_GMB)、港鐵八達通票價及公眾停車場／空位 API",
-            "渠務署公開沿岸低窪地點、雨水排放改善工程及 hk-flood-3d 2D 暴雨模擬（SDM 200／50 年）",
-            "教育局 (EDB) 小一校網界線 (CSDI) 及官方 18 區中學校網對應表",
+            "康文署 (LCSD) 官方圖書館／體育館／公園／泳池／康樂場地／寵物公園／泳灘及食環署公眾街市 (CSDI)",
+            "城規會法定分區計劃大綱圖 (TPB OZP_PLAN_CSDI) 及規劃申請 (APP_AMEND_CSDI S12A/S16)",
+            "土木工程拓展署 (CEDD) 主要工程、路政署道路／無障礙／隔音工程、發展局未來公營房屋用地、渠務署防洪工程",
+            "土木工程拓展署 (CEDD) 已登記人造斜坡名單 (50m 範圍，含 SLOPE_NO 及維修責任，CSDI)",
+            "屋宇署新落成樓宇佔用許可證 (BDMD56) 及民政事務總署私人大廈業委會資料庫 (OCOMM_INDEX)",
+            "運輸署巴士／小巴路線、港鐵 18 區八達通票價及公眾停車場／空位 API",
             "醫院管理局 (HA) 急症室實時輪候 Open Data (aedwtdata2-tc.json) 及私家醫院 24h 門診公開地址",
-            "OpenStreetMap Overpass API（設施、環境壓力與西斜／採光均按距離估算，非實測數據）",
+            "OpenStreetMap Overpass API（超／藥／食肆、環境壓力與西斜／採光按距離估算，背景補充）",
         ],
         "disclaimer_tc": DISCLAIMER_TC,
         "disclaimer_en": DISCLAIMER_EN,
@@ -2251,7 +2728,7 @@ class RadarHandler(BaseHTTPRequestHandler):
         path, qs = parsed.path, parse_qs(parsed.query)
         try:
             if path == "/api/health":
-                self._send_json({"ok": True, "service": "hk-home-radar", "version": 3})
+                self._send_json({"ok": True, "service": "hk-home-radar", "version": 5})
                 return
             if path == "/api/search":
                 q = (qs.get("q") or [""])[0]
@@ -2263,7 +2740,14 @@ class RadarHandler(BaseHTTPRequestHandler):
                     self._send_json({"error": "座標超出香港範圍"}, status=400); return
                 name = (qs.get("name") or [f"{lat:.4f}, {lng:.4f}"])[0].strip()
                 sub = (qs.get("sub") or [""])[0].strip()
-                self._send_json(build_report(HYDRO, TRANSIT, lat, lng, name, sub))
+                with_osm = (qs.get("with_osm") or ["0"])[0] in ("1", "true", "yes")
+                self._send_json(build_report(HYDRO, TRANSIT, lat, lng, name, sub, with_osm=with_osm))
+                return
+            if path == "/api/osm":
+                lat, lng = float((qs.get("lat") or ["0"])[0]), float((qs.get("lng") or ["0"])[0])
+                if not is_in_hk_bounds(lat, lng):
+                    self._send_json({"error": "座標超出香港範圍"}, status=400); return
+                self._send_json(build_osm_patch(HYDRO, lat, lng))
                 return
             if path == "/api/flood_preview.png":
                 lat, lng = float((qs.get("lat") or ["0"])[0]), float((qs.get("lng") or ["0"])[0])

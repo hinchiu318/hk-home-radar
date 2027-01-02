@@ -251,6 +251,7 @@ html, body {
 .dot-red { background: #ef4444; }
 .dot-ozp-green { background: #22c55e; }
 .dot-ozp-dev { background: #f97316; }
+.dot-works { background: #b45309; }
 .dot-route { background: #0284c7; width: 14px; height: 4px; border-radius: 2px; }
 .dot-park { background: #7c3aed; }
 .dot-lib { background: #0d9488; }
@@ -275,6 +276,84 @@ html, body {
 .fac-pin-mkt { border-color: #d97706; background: #fffbeb; }
 .fac-pin-kg { border-color: #ea580c; background: #fff7ed; }
 .fac-pin-med { border-color: #dc2626; background: #fef2f2; }
+.fac-pin-works { border-color: #b45309; background: #fef3c7; }
+.fac-pin-tpb { border-color: #7e22ce; background: #f3e8ff; }
+
+/* Persona Lens Filter */
+.lens-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  margin-bottom: 10px; padding: 9px 12px; background: var(--surface);
+  border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow);
+}
+.lens-lbl { font-size: 12px; font-weight: 700; color: var(--ink-muted); margin-right: 2px; }
+.lens-pill {
+  font-family: inherit; font-size: 12px; font-weight: 600; padding: 5px 11px;
+  border-radius: 999px; border: 1px solid #cbd5e1; background: #f8fafc; color: var(--ink-muted); cursor: pointer;
+}
+.lens-pill.active { background: #0f4c81; border-color: #0f4c81; color: #fff; }
+.lens-note {
+  margin: -2px 0 12px; padding: 7px 12px; border-radius: 9px;
+  background: #eff6ff; border: 1px solid #bfdbfe; font-size: 12.5px; color: #1e3a8a; font-weight: 600;
+}
+.layer-card.lens-focus {
+  border-color: #0284c7 !important; box-shadow: 0 0 0 3px rgba(2,132,199,0.18), var(--shadow);
+}
+.layer-card.lens-dim { opacity: 0.56; transition: opacity 0.18s; }
+
+/* Dual Workplace Commute */
+.dual-hub-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; }
+.hub-select-wrap { display: flex; flex-direction: column; gap: 3px; font-size: 11px; font-weight: 700; color: var(--ink-muted); }
+.hub-select {
+  font-family: inherit; font-size: 12.5px; font-weight: 600; padding: 6px 8px;
+  border-radius: 9px; border: 1px solid #cbd5e1; background: #fff; color: var(--ink);
+}
+.annual-split { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 6px; font-size: 12px; color: #cbd5e1; }
+
+/* Rich Layer Lists (Planned Works, TPB Apps, Slopes, BD OP) */
+.works-list { display: grid; gap: 7px; margin-top: 4px; }
+.work-item {
+  background: #f8fafc; border: 1px solid #e2e8f0; border-left: 3px solid #d97706;
+  border-radius: 8px; padding: 7px 10px; font-size: 12px;
+}
+.work-item.tpb { border-left-color: #7e22ce; background: #faf5ff; }
+.work-item-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.work-item-head strong { color: var(--ink); font-size: 12.5px; }
+.work-dept { font-size: 10.5px; font-weight: 700; color: #92400e; background: #fef3c7; padding: 1px 6px; border-radius: 5px; }
+.work-item.tpb .work-dept { color: #6b21a8; background: #f3e8ff; }
+.work-item-meta { font-size: 11px; color: var(--ink-soft); margin-top: 2px; }
+.work-item-note { font-size: 11.5px; color: var(--ink-muted); margin-top: 3px; line-height: 1.4; }
+.work-link { display: inline-block; margin-top: 4px; font-size: 11.5px; font-weight: 700; color: #0369a1; text-decoration: none; }
+.work-link:hover { text-decoration: underline; }
+
+.slope-list { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 2px; }
+.slope-chip {
+  font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px;
+  border: 1px solid #cbd5e1; background: #f8fafc; color: #334155;
+}
+.slope-chip.priv { background: #fef2f2; border-color: #fecaca; color: #991b1b; }
+
+.rec-strip {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
+  background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 9px;
+  padding: 7px 10px; font-size: 12px; color: #065f46; font-weight: 600;
+}
+
+/* Viewing Schedule + Official Links + AA Script */
+.checklist-head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.viewing-schedule-bar {
+  margin-bottom: 10px; padding: 9px 12px; border-radius: 10px;
+  background: #fffbeb; border: 1px solid #fcd34d; font-size: 12.5px; color: #78350f; font-weight: 600;
+}
+.official-links-wrap { margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--border); }
+.official-links-title { font-size: 12.5px; font-weight: 700; color: var(--ink); margin-bottom: 8px; }
+.official-links-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.official-link-pill {
+  display: inline-flex; flex-direction: column; gap: 1px;
+  padding: 7px 11px; border-radius: 10px; border: 1px solid #bae6fd; background: #f0f9ff;
+  text-decoration: none; color: #0c4a6e; font-size: 12px; font-weight: 700;
+}
+.official-link-pill small { font-size: 10.5px; font-weight: 500; color: #475569; }
+.official-link-pill:hover { background: #e0f2fe; border-color: #38bdf8; }
 
 /* Commute Annual Cost + LiDAR Pain Index */
 .summary-terrain-grid { display: grid; grid-template-columns: 1fr 1.1fr; gap: 14px; margin-bottom: 20px; }
