@@ -4,7 +4,12 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>最宜居的地址 · 香港買樓盲點掃描器</title>
-  <meta name="description" content="只用香港公開數據：紅旗一覽、適合邊種人、通勤年成本、行路爬升、OZP 土地用途、打風黑雨實戰、A&E＋24h私院、兩個地址對比模式與大型互動地圖。" />
+  <meta name="description" content="只用香港公開數據，唔俾總分只講人話：紅旗一覽、適合邊種人、雙人通勤年成本、3D 行路斜度、官方公共配套、斜坡坡費、A&amp;E 急症與規劃工程。" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="最宜居的地址 · 香港買樓盲點掃描器" />
+  <meta property="og:description" content="只用香港公開數據，唔俾總分只講人話：紅旗一覽、3D 步程、官方公共配套、斜坡坡費、急症室與規劃工程。" />
+  <meta property="og:url" content="https://hinchiu318.github.io/hk-home-radar/" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f4c81'/%3E%3Cpath d='M32 14L14 30h6v18h10V36h4v12h10V30h6L32 14z' fill='%23ffffff'/%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
@@ -17,11 +22,11 @@
       <div class="brand-row">
         <div class="brand-badge">只用公開數據 · Public Open Data Only</div>
         <button id="headerCompareBtn" class="ghost-btn" type="button">
-          ⚖️ 對比模式 (<span id="compareCount">0</span>/2)
+          ⚖️ 對比 (<span id="compareCount">0</span>/2)
         </button>
       </div>
       <h1>最宜居的地址 · 香港買樓盲點掃描器</h1>
-      <p class="subtitle">唔俾總分，只講人話：開頭即睇<strong>紅旗一覽</strong>同<strong>適合邊種人</strong>，計埋<strong>一年通勤幾多日</strong>、<strong>真實行路爬升</strong>、<strong>OZP 隔離用途</strong>同<strong>打風黑雨實戰</strong>。</p>
+      <p class="subtitle">唔俾總分，只講重點：<strong>紅旗</strong>、<strong>適合邊種人</strong>、<strong>通勤年成本</strong>、<strong>3D 步程</strong>同<strong>規劃工程</strong>。</p>
 
       <div class="search-shell" id="searchShell">
         <div class="search-input-wrap">
@@ -33,7 +38,7 @@
             id="searchInput"
             type="text"
             autocomplete="off"
-            placeholder="輸入屋苑、街道或大廈（例如：太古城、杏花邨、黃大仙中心、西營盤高街）"
+            placeholder="輸入屋苑或街道（例如：太古城、沙田第一城、西營盤高街、堅道 100 號）"
             aria-label="搜尋香港地址"
           />
           <button id="searchClearBtn" class="clear-btn hidden" type="button" aria-label="清除搜尋">✕</button>
@@ -43,15 +48,15 @@
 
       <div class="presets-row" aria-label="快速測試地址">
         <span class="presets-label">快速試用：</span>
-        <button class="preset-chip" type="button" data-lat="22.2869" data-lng="114.2173" data-name="太古城" data-sub="東區 · 填海平地屋苑">太古城 · 平路填海</button>
-        <button class="preset-chip" type="button" data-lat="22.2772" data-lng="114.2405" data-name="杏花邨" data-sub="東區 · 臨海屋苑">杏花邨 · 高風暴潮風險</button>
-        <button class="preset-chip" type="button" data-lat="22.3422" data-lng="114.1938" data-name="黃大仙中心／龍翔道" data-sub="黃大仙區 · 交通樞紐">黃大仙中心 · 暴雨熱點</button>
-        <button class="preset-chip" type="button" data-lat="22.2830" data-lng="114.1425" data-name="西營盤高街" data-sub="中西區 · 半山斜坡社區">西營盤高街 · 長命斜</button>
+        <button class="preset-chip" type="button" data-lat="22.2869" data-lng="114.2173" data-name="太古城" data-sub="東區 · 平路填海屋苑">太古城</button>
+        <button class="preset-chip" type="button" data-lat="22.3863" data-lng="114.2036" data-name="沙田第一城" data-sub="沙田區 · 大型屋苑">沙田第一城</button>
+        <button class="preset-chip" type="button" data-lat="22.2830" data-lng="114.1425" data-name="西營盤高街" data-sub="中西區 · 半山長命斜">西營盤高街</button>
+        <button class="preset-chip" type="button" data-lat="22.2815" data-lng="114.1510" data-name="堅道 100 號" data-sub="中西區 · 斜坡與新盤">堅道 100 號</button>
       </div>
     </div>
   </header>
 
-  <!-- Sticky Two-Address Compare Bar (Feature G) -->
+  <!-- Sticky Two-Address Compare Bar -->
   <div class="compare-strip">
     <div class="container compare-strip-inner">
       <div class="slot-group">
@@ -60,7 +65,7 @@
         <span class="slot-pill" id="slotBLabel">盤 B：未選</span>
       </div>
       <div class="slot-actions">
-        <button id="openCompareNowBtn" class="btn-compare-run" type="button" disabled>並排對比（客觀差異）</button>
+        <button id="openCompareNowBtn" class="btn-compare-run" type="button" disabled>並排對比</button>
       </div>
     </div>
   </div>
@@ -69,8 +74,8 @@
     <div id="loadingBanner" class="loading-banner hidden">
       <div class="spinner"></div>
       <div>
-        <strong>正在綜合香港公開數據（含 OZP、CEDD 斜坡、通勤年成本）…</strong>
-        <div class="muted">同步查詢 LiDAR、2D 暴雨模擬、城規會法定 OZP、運輸署停車場與八達通票價、教育局校網、醫管局急症室及公開地圖</div>
+        <strong>正在讀取香港公開數據…</strong>
+        <div class="muted">同步查詢 3D 步程、官方康樂設施、OZP、CEDD 斜坡、急症室與規劃工程</div>
       </div>
     </div>
 
@@ -78,13 +83,13 @@
 
     <!-- Empty Welcome State -->
     <section id="emptyState" class="empty-state">
-      <h2>揀一個地址（或者兩個對比），一次過睇清所有盲點</h2>
-      <p>試下先撳 <strong>「太古城」</strong> 設為盤 A，再撳 <strong>「西營盤高街」</strong> 或 <strong>「杏花邨」</strong> 設為盤 B，並排比較客觀數據差異。</p>
+      <h2>揀一個地址（或兩個並排對比），一眼睇清盲點</h2>
+      <p>試下撳 <strong>「太古城」</strong> 設為盤 A，再撳 <strong>「沙田第一城」</strong> 或 <strong>「西營盤高街」</strong> 設為盤 B。</p>
       <div class="feature-mini-grid">
-        <div class="mini-feat"><strong>🚩 紅旗＋配對</strong><span>唔俾總分，直接講最要留意嘅事同適合邊種人。</span></div>
-        <div class="mini-feat"><strong>⏱️ 通勤年成本</strong><span>每日來回幾多分鐘、一年幾多日、港鐵年費幾多錢。</span></div>
-        <div class="mini-feat"><strong>🗺️ OZP＋大型地圖</strong><span>法定土地用途多邊形、水浸、圖書館、體育館、停車場/EV。</span></div>
-        <div class="mini-feat"><strong>⚖️ A vs B 對比</strong><span>兩個心水盤並排對比，只列客觀差異唔計總分。</span></div>
+        <div class="mini-feat"><strong>🚩 紅旗＋配對</strong><span>唔俾總分，開頭即列重點與適合邊種人。</span></div>
+        <div class="mini-feat"><strong>⏱️ 通勤年成本</strong><span>雙人返工地點，計晒一年幾多日同車費。</span></div>
+        <div class="mini-feat"><strong>🗺️ OZP＋公共配套</strong><span>法定用途、官方工程同政府公共康樂場地。</span></div>
+        <div class="mini-feat"><strong>⚖️ A vs B 對比</strong><span>中性客觀差異，手機改做上下卡片易睇。</span></div>
       </div>
     </section>
 
@@ -95,80 +100,75 @@
         <div class="report-title-block">
           <div class="report-meta-top">
             <span id="repDistrict" class="meta-pill">--</span>
-            <span id="repMpd" class="meta-pill pill-blue">地勢 -- mPD</span>
+            <span id="repMpd" class="meta-pill pill-blue">地面高程 -- mPD (LiDAR)</span>
             <span id="repCoords" class="meta-coords">--</span>
           </div>
           <h2 id="repTitle">--</h2>
-          <p class="report-gen-time">生成日期：<span id="repGenTime">--</span>（HKT）· 只用公開數據</p>
+          <p class="report-gen-time">生成：<span id="repGenTime">--</span>（HKT）· 只用公開數據</p>
         </div>
         <div class="report-actions">
           <button id="shareLinkBtn" class="btn-secondary" type="button">🔗 分享連結</button>
           <button id="setSlotABtn" class="btn-secondary" type="button">設為盤 A</button>
           <button id="setSlotBBtn" class="btn-secondary" type="button">設為盤 B</button>
-          <button id="downloadPdfBtn" class="btn-primary" type="button">下載一頁 A4 PDF</button>
+          <button id="downloadPdfBtn" class="btn-primary" type="button">下載 PDF 報告</button>
         </div>
       </div>
 
-      <!-- Persona Lens Filter (NO total score — focuses relevant layers) -->
+      <!-- Persona Lens Filter (NO total score) -->
       <nav class="lens-bar" id="lensBar" aria-label="買家身份視角">
-        <span class="lens-lbl">視角篩選：</span>
-        <button type="button" class="lens-pill active" data-lens="all">全部顯示</button>
-        <button type="button" class="lens-pill" data-lens="stroller">👶 推 BB 車／長輩</button>
-        <button type="button" class="lens-pill" data-lens="family">🎓 學齡小朋友</button>
-        <button type="button" class="lens-pill" data-lens="commuter">💼 雙職上班族</button>
+        <span class="lens-lbl">視角：</span>
+        <button type="button" class="lens-pill active" data-lens="all">全部</button>
+        <button type="button" class="lens-pill" data-lens="stroller">👶 BB車／長輩</button>
+        <button type="button" class="lens-pill" data-lens="family">🎓 學齡家庭</button>
+        <button type="button" class="lens-pill" data-lens="commuter">💼 雙職上班</button>
         <button type="button" class="lens-pill" data-lens="driver">🚗 揸車／EV</button>
-        <button type="button" class="lens-pill" data-lens="active">🏃 公園／運動宜居</button>
+        <button type="button" class="lens-pill" data-lens="active">🏃 公園／運動</button>
       </nav>
       <div id="lensNote" class="lens-note hidden"></div>
 
-      <!-- Features H + I: RED FLAGS + PERSONA FIT (AT VERY TOP!) -->
-      <section class="exec-grid" aria-label="紅旗一覽與適合配對">
+      <!-- Red Flags + Persona Fit -->
+      <section class="exec-grid" id="execGrid" aria-label="紅旗一覽與適合配對">
         <div class="redflag-card" id="redFlagsCard">
-          <h3>🚩 紅旗一覽（呢個地址最要留意嘅事）</h3>
+          <h3>🚩 紅旗一覽</h3>
           <div id="redFlagsList"></div>
         </div>
         <div class="fit-card">
-          <h3>🎯 適合邊種人（唔俾總分，俾對號入座）</h3>
+          <h3>🎯 適合邊種人（唔俾總分）</h3>
           <div class="fit-cols">
             <div class="fit-col fit-good">
               <div class="fit-col-title">✅ 較適合</div>
               <ul id="suitableForList"></ul>
             </div>
             <div class="fit-col fit-warn">
-              <div class="fit-col-title">⚠️ 唔太適合／要三思</div>
+              <div class="fit-col-title">⚠️ 要三思</div>
               <ul id="thinkTwiceList"></ul>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- HERO MAP CENTERPIECE -->
-      <section class="card hero-map-card" id="heroMapCard" aria-label="大型互動社區、OZP與水浸地圖">
+      <!-- HERO MAP -->
+      <section class="card hero-map-card" id="heroMapCard" aria-label="互動社區與 OZP 地圖">
         <div class="card-head-row">
           <div>
-            <h3>互動社區、OZP 與水浸地圖（可開關圖層）</h3>
-            <p class="card-sub">點擊任何圖標或 OZP 色塊，即時睇距離、空位、用途名稱</p>
+            <h3>互動社區、OZP 與規劃地圖</h3>
+            <p class="card-sub">撳圖標睇距離與使用權（公共／商業／未確認）</p>
           </div>
           <div class="map-head-actions">
             <button id="recenterMapBtn" class="ghost-btn-dark" type="button">🎯 回到地址</button>
-            <button id="expandMapBtn" class="ghost-btn-dark" type="button">放大全螢幕地圖</button>
+            <button id="expandMapBtn" class="ghost-btn-dark" type="button">放大全螢幕</button>
           </div>
         </div>
 
         <div class="layer-toolbar">
-          <div class="flood-switch" role="group" aria-label="水浸圖層情境">
-            <span class="flood-switch-lbl">🌊 水浸：</span>
-            <button type="button" class="flood-opt active" data-rp="rp200">200年暴雨</button>
-            <button type="button" class="flood-opt" data-rp="rp50">50年暴雨</button>
-            <button type="button" class="flood-opt" data-rp="off">關</button>
-          </div>
           <div class="fac-toggles">
             <button type="button" class="fac-chip active" data-layer="ozp">🗺️ OZP 用途 <span class="cnt" id="cnt-ozp">0</span></button>
             <button type="button" class="fac-chip active" data-layer="works">🏗️ 規劃／工程 <span class="cnt" id="cnt-works">0</span></button>
+            <button type="button" class="fac-chip active" data-layer="walk_route">🥾 步行路線</button>
             <button type="button" class="fac-chip active" data-layer="mtr">🚇 港鐵 <span class="cnt" id="cnt-mtr">1</span></button>
             <button type="button" class="fac-chip active" data-layer="carparks">🅿️ 停車場/EV <span class="cnt" id="cnt-carparks">0</span></button>
             <button type="button" class="fac-chip active" data-layer="lib_sports">📚 圖書館/體育館 <span class="cnt" id="cnt-lib_sports">0</span></button>
-            <button type="button" class="fac-chip active" data-layer="parks">🌳 公園 <span class="cnt" id="cnt-parks">0</span></button>
+            <button type="button" class="fac-chip active" data-layer="parks">🌳 公共公園 <span class="cnt" id="cnt-parks">0</span></button>
             <button type="button" class="fac-chip active" data-layer="markets_supermarkets">🛒 街市/超市 <span class="cnt" id="cnt-markets_supermarkets">0</span></button>
             <button type="button" class="fac-chip" data-layer="kindergartens">🏫 幼稚園 <span class="cnt" id="cnt-kindergartens">0</span></button>
             <button type="button" class="fac-chip active" data-layer="clinics_hospitals">🏥 診所/醫院 <span class="cnt" id="cnt-clinics_hospitals">0</span></button>
@@ -178,27 +178,25 @@
         <div id="reportMap" class="leaflet-box hero-leaflet-box"></div>
 
         <div class="map-legend">
-          <span><i class="dot dot-cyan"></i>沿岸風暴潮</span>
-          <span><i class="dot dot-amber"></i>暴雨 0.15–0.6m</span>
-          <span><i class="dot dot-red"></i>暴雨 &gt;0.6m</span>
-          <span><i class="dot dot-ozp-green"></i>OZP 綠化/休憩</span>
-          <span><i class="dot dot-ozp-dev"></i>OZP GIC/CDA 留意區</span>
-          <span><i class="dot dot-works"></i>官方計劃工程／城規申請</span>
+          <span><i class="dot dot-ozp-green"></i>休憩／綠化（O／GB）</span>
+          <span><i class="dot dot-ozp-dev"></i>政府社區／綜合發展（G/IC／CDA）</span>
+          <span><i class="dot dot-ozp-comm"></i>商業／其他（C／OU）</span>
+          <span><i class="dot dot-works"></i>官方工程／城規申請</span>
           <span><i class="dot dot-route"></i>3D 步行路線</span>
+          <span><i class="dot dot-lib"></i>公共設施（政府）</span>
           <span><i class="dot dot-park"></i>停車場/EV</span>
-          <span><i class="dot dot-lib"></i>圖書館/體育館</span>
           <span><i class="dot dot-med"></i>診所/醫院</span>
         </div>
-        <div class="map-basis-bar" id="mapBasisBar"></div>
+        <div class="map-basis-bar" id="mapBasisBar">地圖基準：地政總署底圖 · 城規會 OZP · 康文署／食環署官方公共設施 · 3D 行人網絡</div>
       </section>
 
-      <!-- Features A + J: WALKING PAIN INDEX + COMMUTE ANNUAL COST -->
+      <!-- Commute Annual Cost + 3D Walkability -->
       <section class="summary-terrain-grid">
         <div class="card annual-card">
           <div class="card-head-row">
             <div>
-              <h3>⏱️ 家庭雙通勤年成本（18 區自選 · 240 日）</h3>
-              <p class="card-sub">時間係最貴成本——揀你同另一半返工地點</p>
+              <h3>⏱️ 雙人通勤年成本（18 區 · 240 日）</h3>
+              <p class="card-sub">揀你同另一半返工地點</p>
             </div>
           </div>
           <div class="dual-hub-row">
@@ -207,45 +205,45 @@
           </div>
           <div class="hub-tabs" id="hubTabs"></div>
           <div class="annual-hero" id="annualHero"></div>
-          <p class="muted" style="margin: 8px 0 0; font-size: 11.5px;">車費取自港鐵官方八達通成人票價；步行時間優先採用地政總署 3D 行人網絡實測步程（非港鐵區只計抵港鐵站後車程）。</p>
         </div>
 
         <div class="card terrain-card">
           <div class="card-head-row">
             <div>
-              <h3>🥾 真實行路痛苦指數（3D 行人網絡 · Walkin' HK）</h3>
+              <h3>🥾 真實行路痛苦指數（3D 步行）</h3>
               <p id="terrainSub" class="card-sub">--</p>
             </div>
           </div>
           <div id="elevationChartWrap" class="elevation-chart-wrap"></div>
+          <div id="elevBenchNote" class="elev-bench-note hidden"></div>
           <div id="walkBadgesRow" class="walk-badges-row"></div>
           <div id="walkRouteNote" class="walk-route-note"></div>
           <div id="painVerdictBar" class="pain-verdict-bar"></div>
         </div>
       </section>
 
-      <!-- PART A: 1–5 買家每日感受到嘅嘢 -->
+      <!-- PART A: 1–5 -->
       <div class="section-divider">
         <span class="sec-kicker">前半 · 1–5</span>
-        <h3>買家每日感受到嘅嘢</h3>
-        <span class="sec-sub">交通 · 生活配套 · 校網／家庭 · 環境舒適（含西斜估算）· 樓宇同社區</span>
+        <h3>日常體驗層</h3>
+        <span class="sec-sub">交通 · 公共／商業配套 · 校網 · 環境 · 樓宇</span>
       </div>
       <section class="layers-grid" id="dailyLayersGrid" aria-label="日常體驗層 1 至 5"></section>
 
-      <!-- PART B: 6–8 專業差異化層 -->
-      <section class="pro-section-shell" aria-label="專業差異化層 6 至 8">
+      <!-- PART B: 6–8 -->
+      <section class="pro-section-shell" aria-label="專業核查層 6 至 8">
         <div class="section-divider pro-divider">
-          <span class="sec-kicker kicker-pro">後半 · 6–8 差異化層</span>
-          <h3>打風黑雨實戰 · 醫療（A&E＋24h私院）· 未來情境（OZP）</h3>
-          <span class="sec-sub">附數據基準說明（Basis）—— 清楚交代每個結果點計出來</span>
+          <span class="sec-kicker kicker-pro">後半 · 6–8</span>
+          <h3>斜坡與地勢 · 醫療（A&amp;E）· 規劃與工程</h3>
+          <span class="sec-sub">點擊各卡「ⓘ 數據基準」查看計算來源</span>
         </div>
         <div class="layers-grid pro-grid" id="proLayersGrid"></div>
       </section>
 
-      <!-- Feature L: 十年後嘅你 -->
+      <!-- Ten Years Soul Card -->
       <section class="soul-card" aria-label="十年後嘅你">
         <div class="soul-kicker">⏳ 買樓前停一停諗</div>
-        <h3 id="tenYearsTitle">十年後嘅你，仲覺得呢度啱住嗎？</h3>
+        <h3 id="tenYearsTitle">十年後嘅你，仲啱住嗎？</h3>
         <p id="tenYearsText"></p>
       </section>
 
@@ -253,18 +251,18 @@
       <section class="card checklist-card" aria-labelledby="checklistHeading">
         <div class="card-head-row">
           <div>
-            <h3 id="checklistHeading">買家睇樓檢查清單（專屬追問＋官方核實）</h3>
-            <p class="card-sub">已按此地址風險自動填入斜坡編號、城規申請及工程名稱。</p>
+            <h3 id="checklistHeading">睇樓檢查清單（自動儲存勾選）</h3>
+            <p class="card-sub">已填入此地址斜坡編號、城規申請及工程名</p>
           </div>
           <div class="checklist-head-actions">
-            <button id="copyAaBtn" class="ghost-btn-dark" type="button">📋 複製問 AA 劇本</button>
+            <button id="copyAaBtn" class="ghost-btn-dark" type="button">📋 複製問 AA</button>
             <span id="checklistProgress" class="meta-pill">0 / 0 已確認</span>
           </div>
         </div>
         <div id="viewingScheduleBar" class="viewing-schedule-bar"></div>
         <div id="checklistItems" class="checklist-items"></div>
         <div class="official-links-wrap">
-          <div class="official-links-title">🔗 官方核實直達入口</div>
+          <div class="official-links-title">🔗 官方核實入口</div>
           <div id="officialLinksRow" class="official-links-row"></div>
         </div>
       </section>
@@ -275,22 +273,22 @@
         <p class="disclaimer-tc" id="disclaimerTc"></p>
         <p class="disclaimer-en" id="disclaimerEn"></p>
         <details class="sources-details">
-          <summary>查看完整數據來源與計算基準</summary>
+          <summary>查看公開數據來源連結</summary>
           <ul id="sourcesList"></ul>
         </details>
       </footer>
     </section>
 
-    <!-- Comparison Modal (Feature G: Neutral Objective Diffs) -->
+    <!-- Comparison Modal -->
     <section id="compareDrawer" class="compare-drawer hidden" aria-label="兩個地址並排對比">
       <div class="compare-card">
         <div class="card-head-row">
           <div>
-            <h3>⚖️ 兩個地址並排對比（只列客觀差異，唔計總分）</h3>
-            <p class="card-sub">不同家庭重視嘅項目唔同——自己按需要衡量，唔做輸贏打分。</p>
+            <h3>⚖️ A vs B 對比（中性差異，唔計總分）</h3>
+            <p class="card-sub">跟隨目前所選返工地點計算</p>
           </div>
           <div class="compare-actions">
-            <button id="shareCompareBtn" class="ghost-btn-dark" type="button">🔗 複製對比連結</button>
+            <button id="shareCompareBtn" class="ghost-btn-dark" type="button">🔗 複製連結</button>
             <button id="clearCompareBtn" class="ghost-btn-dark" type="button">清空</button>
             <button id="closeCompareBtn" class="ghost-btn-dark" type="button">關閉</button>
           </div>
@@ -299,6 +297,8 @@
       </div>
     </section>
   </main>
+
+  <div id="appToast" class="app-toast hidden" role="status" aria-live="polite"></div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script type="module" src="./app.js"></script>
