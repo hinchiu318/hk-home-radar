@@ -198,6 +198,21 @@ class LocalTransitIndex:
         return (int(math.floor(lat / self.cell)), int(math.floor(lng / self.cell)))
 
     def _load(self, cache_path: Path) -> None:
+        # Prefer full 97-station compact grid in static/data/mtr_fares.json (includes Airport Express)
+        fare_json_path = STATIC_DIR / "data" / "mtr_fares.json"
+        self.fare_idx: dict[str, int] = {}
+        self.fare_grid: list[list[Any]] = []
+        if fare_json_path.exists():
+            try:
+                fj = json.loads(fare_json_path.read_text(encoding="utf-8"))
+                if "stations" in fj and "grid" in fj:
+                    self.fare_idx = {s: i for i, s in enumerate(fj["stations"])}
+                    self.fare_grid = fj["grid"]
+                elif isinstance(fj, dict):
+                    self.mtr_fares = fj
+            except Exception as exc:
+                print(f"[TransitIndex] Failed to load mtr_fares.json: {exc}")
+
         if not cache_path.exists():
             print(f"[TransitIndex] Cache not found at {cache_path}")
             return
@@ -206,7 +221,8 @@ class LocalTransitIndex:
                 data = json.load(f)
             bus_routes = data.get("bus_routes", [])
             gmb_routes = data.get("gmb_routes", [])
-            self.mtr_fares = data.get("mtr_fares", {}) or {}
+            if not self.fare_grid and not self.mtr_fares:
+                self.mtr_fares = data.get("mtr_fares", {}) or {}
             self.bus_count = len(bus_routes)
             self.gmb_count = len(gmb_routes)
             seen_cell: set[tuple[str, str, int, int]] = set()
@@ -232,11 +248,15 @@ class LocalTransitIndex:
                         seen_cell.add(uk)
                         self.grid.setdefault(ck, []).append((mode, rnum, sname, slat, slng))
             self.loaded = True
-            print(f"[TransitIndex] Loaded {self.bus_count} bus, {self.gmb_count} GMB, {len(self.mtr_fares)} MTR fares.")
+            print(f"[TransitIndex] Loaded {self.bus_count} bus, {self.gmb_count} GMB, {len(self.fare_idx) or len(self.mtr_fares)} MTR fare stations/pairs.")
         except Exception as exc:
             print(f"[TransitIndex] Failed to load cache: {exc}")
 
     def get_mtr_fare(self, src_code: str, dest_code: str) -> float | None:
+        if self.fare_grid and src_code in self.fare_idx and dest_code in self.fare_idx:
+            val = self.fare_grid[self.fare_idx[src_code]][self.fare_idx[dest_code]]
+            if isinstance(val, (int, float)):
+                return float(val)
         val = self.mtr_fares.get(f"{src_code}-{dest_code}")
         if val is None:
             val = self.mtr_fares.get(f"{dest_code}-{src_code}")
@@ -302,6 +322,7 @@ class LocalHydroStore:
         self.future_projects: list[dict[str, Any]] = []
         self.official_facs: list[list[Any]] = []
         self.planned_works: list[dict[str, Any]] = []
+        self.schools: list[list[Any]] = []
         self._load()
 
     def _load(self) -> None:
@@ -340,7 +361,38 @@ class LocalHydroStore:
         sdata = STATIC_DIR / "data"
         self.official_facs = rj(sdata / "hk_official_facilities.json").get("items", [])
         self.planned_works = rj(sdata / "hk_planned_works.json").get("projects", [])
-        print(f"[HydroStore] Loaded lidar={self.lidar_rgb.shape if self.lidar_rgb is not None else None}, pluv={list(self.pluv.keys())}, off_facs={len(self.official_facs)}, works={len(self.planned_works)}")
+        self.schools = rj(sdata / "hk_schools.json").get("items", [])
+        print(f"[HydroStore] Loaded lidar={self.lidar_rgb.shape if self.lidar_rgb is not None else None}, pluv={list(self.pluv.keys())}, off_facs={len(self.official_facs)}, works={len(self.planned_works)}, schools={len(self.schools)}")
+
+    def query_nearby_schools(self, lat: float, lng: float, mtr_code: str, is_non_mtr: bool = False) -> dict[str, list[dict[str, Any]]]:
+        buckets: dict[str, list[dict[str, Any]]] = {"kg": [], "pri": [], "sec": [], "uni": []}
+        for row in self.schools:
+            if len(row) < 6:
+                continue
+            cat, name, sla, slo, fin_tc, extra = row[0], row[1], float(row[2]), float(row[3]), row[4], row[5]
+            if cat not in buckets:
+                continue
+            d_m = haversine_m(lat, lng, sla, slo)
+            if cat == "uni":
+                est = None if is_non_mtr else mtr_route_estimate(mtr_code, extra)
+                t_min = (est["minutes"] + 6) if est else max(10, round(d_m / 450))
+                buckets["uni"].append({
+                    "name_tc": name, "type_tc": fin_tc, "mtr_code": extra,
+                    "dist_km": round(d_m / 1000.0, 1), "transit_min": t_min,
+                })
+            else:
+                if d_m > 3500:
+                    continue
+                buckets[cat].append({
+                    "name_tc": name, "type_tc": fin_tc, "district_tc": extra,
+                    "dist_m": round(d_m), "walk_min": max(1, round(d_m * 1.25 / 75.0)),
+                })
+        for k in ("kg", "pri", "sec"):
+            buckets[k].sort(key=lambda x: x["dist_m"])
+            buckets[k] = buckets[k][:3]
+        buckets["uni"].sort(key=lambda x: (x["transit_min"], x["dist_km"]))
+        buckets["uni"] = buckets["uni"][:3]
+        return buckets
 
     def query_official_facilities(self, lat: float, lng: float, radius_m: float = 1500.0) -> dict[str, Any]:
         buckets: dict[str, list[dict[str, Any]]] = {
@@ -1925,7 +1977,7 @@ def _compute_commute_hubs(transit: LocalTransitIndex, mtr: dict[str, Any], is_no
 def _build_env_layer(osm: dict[str, Any], flight: dict[str, Any], pending: bool = False) -> dict[str, Any]:
     if pending:
         return {
-            "id": "environment", "group": "daily", "title_tc": "環境舒適層（24h・西斜）",
+            "id": "environment", "group": "daily", "title_tc": "環境舒適",
             "level": "mid", "badge_tc": "載入中…", "pending": True,
             "headline_tc": "正補充周邊噪音源及西斜估算…",
             "explanation_tc": f"{flight['note_tc']}",
@@ -1971,7 +2023,7 @@ def _build_env_layer(osm: dict[str, Any], flight: dict[str, Any], pending: bool 
             {"label": "西斜／採光遮擋*", "value": "西斜較明顯" if west_b <= 3 else "西面有遮擋"},
         ]
         return {
-            "id": "environment", "group": "daily", "title_tc": "環境舒適層（24h・西斜）",
+            "id": "environment", "group": "daily", "title_tc": "環境舒適",
             "level": l4_level, "badge_tc": l4_badge, "headline_tc": l4_headline, "explanation_tc": l4_exp,
             "is_estimate": True, "stress_score": stress, "west_sun_exposed": west_b <= 3, "metrics": l4_metrics,
         }
@@ -2034,7 +2086,7 @@ def build_osm_patch(hydro: LocalHydroStore, lat: float, lng: float) -> dict[str,
 def build_report(
     hydro: LocalHydroStore, transit: LocalTransitIndex, lat: float, lng: float, name: str, sub: str, with_osm: bool = False
 ) -> dict[str, Any]:
-    cache_key = f"v6|{int(with_osm)}|{lat:.4f},{lng:.4f}|{name}"
+    cache_key = f"v7|{int(with_osm)}|{lat:.4f},{lng:.4f}|{name}"
     now_mono = time.monotonic()
     with _report_lock:
         if cache_key in _report_cache and (now_mono - _report_cache[cache_key][0]) < 180.0:
@@ -2183,7 +2235,7 @@ def build_report(
 
     cp_nearest = carparks["items"][0] if carparks.get("items") else None
     layer_traffic = {
-        "id": "traffic", "group": "daily", "title_tc": "交通層（步程與接駁）",
+        "id": "traffic", "group": "daily", "title_tc": "交通",
         "level": l1_level, "badge_tc": l1_badge, "headline_tc": l1_headline, "explanation_tc": l1_exp,
         "basis_tc": WALK_BASIS_TC,
         "is_estimate": True, "is_non_mtr": is_non_mtr, "nearest_mtr": nearest_mtrs, "elevation_profile": elev_prof,
@@ -2233,7 +2285,7 @@ def build_report(
     )
     l2_exp = "只列政府公共／商業設施，排除他盤私家會所及專項場地。" + (f" 另見：{'、'.join(extra_rec)}。" if extra_rec else "")
     layer_amenities = {
-        "id": "amenities", "group": "daily", "title_tc": "生活配套層（公共／商業）",
+        "id": "amenities", "group": "daily", "title_tc": "生活配套",
         "level": rec_lv, "badge_tc": rec_lbl, "headline_tc": rec_sum, "explanation_tc": l2_exp,
         "basis_tc": "康文署及食環署 CSDI 官方場地（標為「公共設施（政府）」，已剔除划艇／射箭等專項場地及他盤私家設施）；超市由 OSM 補充（標為「商業設施」）。",
         "is_estimate": False, "essentials_300m": ess300,
@@ -2267,16 +2319,17 @@ def build_report(
         l3_headline = "教育局界線暫未匹配到此座標。"
         l3_exp = "請以教育局最新派位手冊核實。"
 
+    nearby_schools = hydro.query_nearby_schools(lat, lng, mtr["code"], is_non_mtr=is_non_mtr)
     layer_school = {
-        "id": "school_family", "group": "daily", "title_tc": "校網／家庭層",
+        "id": "school_family", "group": "daily", "title_tc": "校網與學校",
         "level": l3_level, "badge_tc": l3_badge, "headline_tc": l3_headline, "explanation_tc": l3_exp,
-        "basis_tc": "教育局 (EDB) CSDI 官方小一校網界線；幼稚園由 OSM 補充（使用權／收生未確認）。",
-        "is_estimate": False, "poa": poa,
+        "basis_tc": "教育局 (EDB) 官方小一校網界線及學校名錄（幼稚園／小學／中學）＋香港 13 間大學院校。",
+        "is_estimate": False, "poa": poa, "nearby_schools": nearby_schools,
         "metrics": [
-            {"label": "小學校網 (EDB)", "value": f"{poa_code} 校網" if poa_code else "未有提供"},
-            {"label": "中學校網 (EDB)", "value": sec_txt},
-            {"label": "最近幼稚園*", "value": _fmt_poi(kg) if osm.get("available") else "背景補充中…"},
-            {"label": "核實建議", "value": "以教育局最新手冊為準"},
+            {"label": "🎒 小學校網", "value": f"{poa_code} 校網" if poa_code else "未有提供"},
+            {"label": "🏫 中學校網", "value": sec_txt},
+            {"label": "🧸 最近幼稚園", "value": f"{nearby_schools['kg'][0]['name_tc']} ({nearby_schools['kg'][0]['dist_m']}m)" if nearby_schools["kg"] else "未見"},
+            {"label": "🎓 最近大學", "value": f"{nearby_schools['uni'][0]['name_tc'].split(' (')[0]} (~{nearby_schools['uni'][0]['transit_min']}分)" if nearby_schools["uni"] else "—"},
         ],
     }
 
@@ -2309,7 +2362,7 @@ def build_report(
         dens_metric = "背景補充中…" if not with_osm else "未有提供"
 
     layer_community = {
-        "id": "building_community", "group": "daily", "title_tc": "樓宇同社區層",
+        "id": "building_community", "group": "daily", "title_tc": "樓宇社區",
         "level": l5_level, "badge_tc": l5_badge, "headline_tc": l5_headline, "explanation_tc": l5_exp,
         "basis_tc": "屋宇署佔用許可證 (BDMD56) 及民政處業委會名單 (OCOMM_INDEX)；密度由 OSM 補充。",
         "is_estimate": True, "bd_recent_op": bd_items, "had_ocomm": had_items,
@@ -2346,7 +2399,7 @@ def build_report(
         l6_exp = "低地／平地社區一般毋須分擔大額坡費。"
 
     layer_safety = {
-        "id": "safety_slope", "group": "pro", "title_tc": "斜坡與地勢層（坡費核查）",
+        "id": "safety_slope", "group": "pro", "title_tc": "斜坡地勢",
         "level": l6_level, "badge_tc": l6_badge,
         "headline_tc": l6_headline, "explanation_tc": l6_exp,
         "basis_tc": "CEDD 已登記人造斜坡名單 (CSDI 50m，含 SLOPE_NO 及維修責任方) ＋ 地政總署 LiDAR 地面高程（裸地 mPD，不含平台高度）。",
@@ -2386,7 +2439,7 @@ def build_report(
     l7_headline = f"公立急症：{h1['name_tc']}（約 {h1['drive_min']} 分）{wt_txt}。"
     l7_exp = f"24h 私院：{p24['name_tc']}（約 {p24['drive_min']} 分）；醫管局更新：{ha.get('update_time') or '暫未連線'}。"
     layer_medical = {
-        "id": "medical", "group": "pro", "title_tc": "醫療層（A&E 急症）",
+        "id": "medical", "group": "pro", "title_tc": "醫療急症",
         "level": l7_level, "badge_tc": l7_badge, "headline_tc": l7_headline, "explanation_tc": l7_exp,
         "basis_tc": AE_BASIS_TC, "is_estimate": False, "hospitals": hosp_rows[:2], "private_24h": p24,
         "metrics": [
@@ -2424,7 +2477,7 @@ def build_report(
     sz = ozp.get("site_zone") if ozp.get("available") else None
     l8_exp = (f"本址屬「{translate_ozp_code(sz['zone'], sz['desc_tc'])['display_tc']}」。" if sz else "") + ("OZP 與工期或會修訂，詳見下列官方專頁。" if planned_works or tpb_items else "OZP 用途仍可能申請改劃。")
     layer_future = {
-        "id": "future", "group": "pro", "title_tc": "規劃與工程層（OZP）",
+        "id": "future", "group": "pro", "title_tc": "規劃工程",
         "level": l8_level, "badge_tc": l8_badge, "headline_tc": l8_headline, "explanation_tc": l8_exp,
         "basis_tc": "城規會法定大綱圖 (OZP) 及 S12A/S16 申請 ＋ CEDD／路政署／發展局／渠務署官方公開工程。",
         "is_estimate": False, "projects": planned_works[:6], "tpb_apps": tpb_items, "ozp": ozp,
@@ -2625,7 +2678,7 @@ class RadarHandler(BaseHTTPRequestHandler):
         path, qs = parsed.path, parse_qs(parsed.query)
         try:
             if path == "/api/health":
-                self._send_json({"ok": True, "service": "hk-home-radar", "version": 6})
+                self._send_json({"ok": True, "service": "hk-home-radar", "version": 7})
                 return
             if path == "/api/search":
                 q = (qs.get("q") or [""])[0]

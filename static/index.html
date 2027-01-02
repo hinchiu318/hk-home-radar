@@ -4,10 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>最宜居的地址 · 香港買樓盲點掃描器</title>
-  <meta name="description" content="只用香港公開數據，唔俾總分只講人話：紅旗一覽、適合邊種人、雙人通勤年成本、3D 行路斜度、官方公共配套、斜坡坡費、A&amp;E 急症與規劃工程。" />
+  <meta name="description" content="只用香港公開數據，唔俾總分只講重點：A vs B 雙盤對比、返工通勤年成本、3D 步程、官方校網與 Top 3 學校、斜坡坡費、A&amp;E 急症與規劃工程官網。" />
   <meta property="og:type" content="website" />
   <meta property="og:title" content="最宜居的地址 · 香港買樓盲點掃描器" />
-  <meta property="og:description" content="只用香港公開數據，唔俾總分只講人話：紅旗一覽、3D 步程、官方公共配套、斜坡坡費、急症室與規劃工程。" />
+  <meta property="og:description" content="只用香港公開數據，唔俾總分：A vs B 雙盤對比、自訂返工通勤、3D 步程、學校 Top 3、斜坡、A&amp;E 與規劃工程。" />
   <meta property="og:url" content="https://hinchiu318.github.io/hk-home-radar/" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f4c81'/%3E%3Cpath d='M32 14L14 30h6v18h10V36h4v12h10V30h6L32 14z' fill='%23ffffff'/%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -20,43 +20,76 @@
   <header class="hero-header">
     <div class="container">
       <div class="brand-row">
-        <div class="brand-badge">只用公開數據 · Public Open Data Only</div>
+        <div class="brand-badge">只用公開數據 · Open Data</div>
         <button id="headerCompareBtn" class="ghost-btn" type="button">
           ⚖️ 對比 (<span id="compareCount">0</span>/2)
         </button>
       </div>
-      <h1>最宜居的地址 · 香港買樓盲點掃描器</h1>
-      <p class="subtitle">唔俾總分，只講重點：<strong>紅旗</strong>、<strong>適合邊種人</strong>、<strong>通勤年成本</strong>、<strong>3D 步程</strong>同<strong>規劃工程</strong>。</p>
+      <h1>最宜居的地址 · 買樓盲點掃描</h1>
+      <p class="subtitle">唔俾總分，用 icon 同數據一眼睇清：<strong>紅旗</strong> · <strong>通勤</strong> · <strong>3D 步程</strong> · <strong>學校</strong> · <strong>規劃工程</strong></p>
 
-      <div class="search-shell" id="searchShell">
-        <div class="search-input-wrap">
-          <svg class="search-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2">
-            <circle cx="11" cy="11" r="7"></circle>
-            <path d="M20 20l-3.5-3.5"></path>
-          </svg>
-          <input
-            id="searchInput"
-            type="text"
-            autocomplete="off"
-            placeholder="輸入屋苑或街道（例如：太古城、沙田第一城、西營盤高街、堅道 100 號）"
-            aria-label="搜尋香港地址"
-          />
-          <button id="searchClearBtn" class="clear-btn hidden" type="button" aria-label="清除搜尋">✕</button>
-        </div>
-        <div id="searchDropdown" class="search-dropdown hidden" role="listbox" aria-label="地址建議"></div>
+      <!-- Hero Mode Switcher: Single vs Badass A vs B Compare -->
+      <div class="hero-mode-tabs" role="tablist" aria-label="掃描模式">
+        <button type="button" id="modeSingleBtn" class="hero-mode-tab active" role="tab" aria-selected="true">🔍 單盤掃描</button>
+        <button type="button" id="modeCompareBtn" class="hero-mode-tab" role="tab" aria-selected="false">⚖️ A vs B 雙盤對比 <span class="hot-pill">HOT</span></button>
       </div>
 
-      <div class="presets-row" aria-label="快速測試地址">
-        <span class="presets-label">快速試用：</span>
-        <button class="preset-chip" type="button" data-lat="22.2869" data-lng="114.2173" data-name="太古城" data-sub="東區 · 平路填海屋苑">太古城</button>
-        <button class="preset-chip" type="button" data-lat="22.3863" data-lng="114.2036" data-name="沙田第一城" data-sub="沙田區 · 大型屋苑">沙田第一城</button>
-        <button class="preset-chip" type="button" data-lat="22.2830" data-lng="114.1425" data-name="西營盤高街" data-sub="中西區 · 半山長命斜">西營盤高街</button>
-        <button class="preset-chip" type="button" data-lat="22.2815" data-lng="114.1510" data-name="堅道 100 號" data-sub="中西區 · 斜坡與新盤">堅道 100 號</button>
+      <!-- Single Address Search -->
+      <div id="singleSearchPanel">
+        <div class="search-shell" id="searchShell">
+          <div class="search-input-wrap">
+            <svg class="search-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2">
+              <circle cx="11" cy="11" r="7"></circle>
+              <path d="M20 20l-3.5-3.5"></path>
+            </svg>
+            <input
+              id="searchInput"
+              type="text"
+              autocomplete="off"
+              placeholder="輸入屋苑或街道（例：太古城、沙田第一城、堅道 100 號）"
+              aria-label="搜尋香港地址"
+            />
+            <button id="searchClearBtn" class="clear-btn hidden" type="button" aria-label="清除搜尋">✕</button>
+          </div>
+          <div id="searchDropdown" class="search-dropdown hidden" role="listbox" aria-label="地址建議"></div>
+        </div>
+        <div class="presets-row" aria-label="快速試用">
+          <span class="presets-label">快試：</span>
+          <button class="preset-chip" type="button" data-lat="22.2869" data-lng="114.2173" data-name="太古城" data-sub="東區 · 平路填海屋苑">太古城</button>
+          <button class="preset-chip" type="button" data-lat="22.3863" data-lng="114.2036" data-name="沙田第一城" data-sub="沙田區 · 大型屋苑">沙田第一城</button>
+          <button class="preset-chip" type="button" data-lat="22.2830" data-lng="114.1425" data-name="西營盤高街" data-sub="中西區 · 半山長命斜">西營盤高街</button>
+          <button class="preset-chip" type="button" data-lat="22.2815" data-lng="114.1510" data-name="堅道 100 號" data-sub="中西區 · 斜坡與新盤">堅道 100 號</button>
+        </div>
+      </div>
+
+      <!-- Dual A vs B Compare Launcher (Hero Highlight!) -->
+      <div id="dualComparePanel" class="dual-launcher hidden">
+        <div class="dual-inputs">
+          <div class="dual-box" id="dualShellA">
+            <span class="dual-tag tag-a">盤 A</span>
+            <input id="dualInputA" type="text" autocomplete="off" placeholder="搜尋第一個地址（例：太古城）" />
+            <div id="dualDropA" class="search-dropdown hidden"></div>
+          </div>
+          <span class="dual-vs">VS</span>
+          <div class="dual-box" id="dualShellB">
+            <span class="dual-tag tag-b">盤 B</span>
+            <input id="dualInputB" type="text" autocomplete="off" placeholder="搜尋第二個地址（例：沙田第一城）" />
+            <div id="dualDropB" class="search-dropdown hidden"></div>
+          </div>
+          <button id="launchBattleBtn" class="btn-battle" type="button">⚖️ 立即對比</button>
+        </div>
+        <div class="presets-row battle-presets">
+          <span class="presets-label">熱門對決：</span>
+          <button class="battle-chip" type="button" data-a="22.2869,114.2173,太古城,東區" data-b="22.3863,114.2036,沙田第一城,沙田區">太古城 vs 第一城</button>
+          <button class="battle-chip" type="button" data-a="22.2869,114.2173,太古城,東區" data-b="22.2845,114.2148,康怡花園,東區">太古城 vs 康怡花園</button>
+          <button class="battle-chip" type="button" data-a="22.3863,114.2036,沙田第一城,沙田區" data-b="22.4567,114.0029,嘉湖山莊,元朗區">第一城 vs 嘉湖山莊</button>
+          <button class="battle-chip" type="button" data-a="22.2830,114.1425,西營盤高街,中西區" data-b="22.2815,114.1510,堅道 100 號,中西區">高街 vs 堅道 100 號</button>
+        </div>
       </div>
     </div>
   </header>
 
-  <!-- Sticky Two-Address Compare Bar -->
+  <!-- Sticky Two-Address Compare Strip -->
   <div class="compare-strip">
     <div class="container compare-strip-inner">
       <div class="slot-group">
@@ -65,7 +98,7 @@
         <span class="slot-pill" id="slotBLabel">盤 B：未選</span>
       </div>
       <div class="slot-actions">
-        <button id="openCompareNowBtn" class="btn-compare-run" type="button" disabled>並排對比</button>
+        <button id="openCompareNowBtn" class="btn-compare-run" type="button" disabled>⚖️ 並排對比</button>
       </div>
     </div>
   </div>
@@ -74,8 +107,8 @@
     <div id="loadingBanner" class="loading-banner hidden">
       <div class="spinner"></div>
       <div>
-        <strong>正在讀取香港公開數據…</strong>
-        <div class="muted">同步查詢 3D 步程、官方康樂設施、OZP、CEDD 斜坡、急症室與規劃工程</div>
+        <strong>讀取公開數據中…</strong>
+        <div class="muted">3D 步程 · 康文署設施 · 教育局學校 · OZP · 規劃工程</div>
       </div>
     </div>
 
@@ -83,13 +116,13 @@
 
     <!-- Empty Welcome State -->
     <section id="emptyState" class="empty-state">
-      <h2>揀一個地址（或兩個並排對比），一眼睇清盲點</h2>
-      <p>試下撳 <strong>「太古城」</strong> 設為盤 A，再撳 <strong>「沙田第一城」</strong> 或 <strong>「西營盤高街」</strong> 設為盤 B。</p>
+      <h2>揀一個盤掃盲點，或者兩個盤直接對決</h2>
+      <p>試下切換去上方 <strong>「⚖️ A vs B 雙盤對比」</strong>，一撳即比 10 年通勤差、紅旗同八達通車費！</p>
       <div class="feature-mini-grid">
-        <div class="mini-feat"><strong>🚩 紅旗＋配對</strong><span>唔俾總分，開頭即列重點與適合邊種人。</span></div>
-        <div class="mini-feat"><strong>⏱️ 通勤年成本</strong><span>雙人返工地點，計晒一年幾多日同車費。</span></div>
-        <div class="mini-feat"><strong>🗺️ OZP＋公共配套</strong><span>法定用途、官方工程同政府公共康樂場地。</span></div>
-        <div class="mini-feat"><strong>⚖️ A vs B 對比</strong><span>中性客觀差異，手機改做上下卡片易睇。</span></div>
+        <div class="mini-feat"><strong>⚖️ A vs B 對決</strong><span>並排中性差異＋一頁決策紙 PDF。</span></div>
+        <div class="mini-feat"><strong>🏢 自訂公司通勤</strong><span>搜你真實返工地址，計年時間同車費。</span></div>
+        <div class="mini-feat"><strong>🎓 學校 Top 3</strong><span>即切幼稚園／小學／中學／大學最近 3 間。</span></div>
+        <div class="mini-feat"><strong>🏗️ 工程官網直連</strong><span>CEDD／路政署／渠務署項目專頁一撳直達。</span></div>
       </div>
     </section>
 
@@ -100,40 +133,41 @@
         <div class="report-title-block">
           <div class="report-meta-top">
             <span id="repDistrict" class="meta-pill">--</span>
-            <span id="repMpd" class="meta-pill pill-blue">地面高程 -- mPD (LiDAR)</span>
+            <span id="repMpd" class="meta-pill pill-blue">⛰️ -- mPD</span>
             <span id="repCoords" class="meta-coords">--</span>
           </div>
           <h2 id="repTitle">--</h2>
-          <p class="report-gen-time">生成：<span id="repGenTime">--</span>（HKT）· 只用公開數據</p>
+          <p class="report-gen-time"><span id="repGenTime">--</span> HKT · 只用公開數據</p>
         </div>
         <div class="report-actions">
-          <button id="shareLinkBtn" class="btn-secondary" type="button">🔗 分享連結</button>
+          <button id="quickCompareThisBtn" class="btn-battle-sm" type="button">⚖️ 搵個盤同佢比</button>
           <button id="setSlotABtn" class="btn-secondary" type="button">設為盤 A</button>
           <button id="setSlotBBtn" class="btn-secondary" type="button">設為盤 B</button>
-          <button id="downloadPdfBtn" class="btn-primary" type="button">下載 PDF 報告</button>
+          <button id="shareLinkBtn" class="btn-secondary" type="button">🔗 分享</button>
+          <button id="downloadPdfBtn" class="btn-primary" type="button">📄 睇樓紙 (PDF)</button>
         </div>
       </div>
 
-      <!-- Persona Lens Filter (NO total score) -->
-      <nav class="lens-bar" id="lensBar" aria-label="買家身份視角">
+      <!-- Persona Lens Filter -->
+      <nav class="lens-bar" id="lensBar" aria-label="視角篩選">
         <span class="lens-lbl">視角：</span>
         <button type="button" class="lens-pill active" data-lens="all">全部</button>
         <button type="button" class="lens-pill" data-lens="stroller">👶 BB車／長輩</button>
-        <button type="button" class="lens-pill" data-lens="family">🎓 學齡家庭</button>
-        <button type="button" class="lens-pill" data-lens="commuter">💼 雙職上班</button>
-        <button type="button" class="lens-pill" data-lens="driver">🚗 揸車／EV</button>
-        <button type="button" class="lens-pill" data-lens="active">🏃 公園／運動</button>
+        <button type="button" class="lens-pill" data-lens="family">🎓 家庭</button>
+        <button type="button" class="lens-pill" data-lens="commuter">💼 上班族</button>
+        <button type="button" class="lens-pill" data-lens="driver">🚗 車主</button>
+        <button type="button" class="lens-pill" data-lens="active">🏃 運動</button>
       </nav>
       <div id="lensNote" class="lens-note hidden"></div>
 
       <!-- Red Flags + Persona Fit -->
-      <section class="exec-grid" id="execGrid" aria-label="紅旗一覽與適合配對">
+      <section class="exec-grid" id="execGrid" aria-label="紅旗與配對">
         <div class="redflag-card" id="redFlagsCard">
           <h3>🚩 紅旗一覽</h3>
           <div id="redFlagsList"></div>
         </div>
         <div class="fit-card">
-          <h3>🎯 適合邊種人（唔俾總分）</h3>
+          <h3>🎯 適合邊種人</h3>
           <div class="fit-cols">
             <div class="fit-col fit-good">
               <div class="fit-col-title">✅ 較適合</div>
@@ -148,30 +182,30 @@
       </section>
 
       <!-- HERO MAP -->
-      <section class="card hero-map-card" id="heroMapCard" aria-label="互動社區與 OZP 地圖">
+      <section class="card hero-map-card" id="heroMapCard" aria-label="互動地圖">
         <div class="card-head-row">
           <div>
-            <h3>互動社區、OZP 與規劃地圖</h3>
-            <p class="card-sub">撳圖標睇距離與使用權（公共／商業／未確認）</p>
+            <h3>🗺️ 互動社區、OZP 與工程地圖</h3>
+            <p class="card-sub">撳圖標睇距離、使用權或直達工程官網</p>
           </div>
           <div class="map-head-actions">
             <button id="recenterMapBtn" class="ghost-btn-dark" type="button">🎯 回到地址</button>
-            <button id="expandMapBtn" class="ghost-btn-dark" type="button">放大全螢幕</button>
+            <button id="expandMapBtn" class="ghost-btn-dark" type="button">⛶ 全螢幕</button>
           </div>
         </div>
 
         <div class="layer-toolbar">
           <div class="fac-toggles">
-            <button type="button" class="fac-chip active" data-layer="ozp">🗺️ OZP 用途 <span class="cnt" id="cnt-ozp">0</span></button>
-            <button type="button" class="fac-chip active" data-layer="works">🏗️ 規劃／工程 <span class="cnt" id="cnt-works">0</span></button>
-            <button type="button" class="fac-chip active" data-layer="walk_route">🥾 步行路線</button>
+            <button type="button" class="fac-chip active" data-layer="ozp">🗺️ OZP <span class="cnt" id="cnt-ozp">0</span></button>
+            <button type="button" class="fac-chip active" data-layer="works">🏗️ 工程 <span class="cnt" id="cnt-works">0</span></button>
+            <button type="button" class="fac-chip active" data-layer="walk_route">🥾 步行線</button>
             <button type="button" class="fac-chip active" data-layer="mtr">🚇 港鐵 <span class="cnt" id="cnt-mtr">1</span></button>
-            <button type="button" class="fac-chip active" data-layer="carparks">🅿️ 停車場/EV <span class="cnt" id="cnt-carparks">0</span></button>
-            <button type="button" class="fac-chip active" data-layer="lib_sports">📚 圖書館/體育館 <span class="cnt" id="cnt-lib_sports">0</span></button>
-            <button type="button" class="fac-chip active" data-layer="parks">🌳 公共公園 <span class="cnt" id="cnt-parks">0</span></button>
-            <button type="button" class="fac-chip active" data-layer="markets_supermarkets">🛒 街市/超市 <span class="cnt" id="cnt-markets_supermarkets">0</span></button>
-            <button type="button" class="fac-chip" data-layer="kindergartens">🏫 幼稚園 <span class="cnt" id="cnt-kindergartens">0</span></button>
-            <button type="button" class="fac-chip active" data-layer="clinics_hospitals">🏥 診所/醫院 <span class="cnt" id="cnt-clinics_hospitals">0</span></button>
+            <button type="button" class="fac-chip active" data-layer="carparks">🅿️ 車位/EV <span class="cnt" id="cnt-carparks">0</span></button>
+            <button type="button" class="fac-chip active" data-layer="lib_sports">📚 館/泳池 <span class="cnt" id="cnt-lib_sports">0</span></button>
+            <button type="button" class="fac-chip active" data-layer="parks">🌳 公園 <span class="cnt" id="cnt-parks">0</span></button>
+            <button type="button" class="fac-chip active" data-layer="markets_supermarkets">🛒 街市/超 <span class="cnt" id="cnt-markets_supermarkets">0</span></button>
+            <button type="button" class="fac-chip" data-layer="kindergartens">🧸 幼稚園 <span class="cnt" id="cnt-kindergartens">0</span></button>
+            <button type="button" class="fac-chip active" data-layer="clinics_hospitals">🏥 診所 <span class="cnt" id="cnt-clinics_hospitals">0</span></button>
           </div>
         </div>
 
@@ -179,29 +213,39 @@
 
         <div class="map-legend">
           <span><i class="dot dot-ozp-green"></i>休憩／綠化（O／GB）</span>
-          <span><i class="dot dot-ozp-dev"></i>政府社區／綜合發展（G/IC／CDA）</span>
+          <span><i class="dot dot-ozp-dev"></i>社區／綜合發展（G/IC／CDA）</span>
           <span><i class="dot dot-ozp-comm"></i>商業／其他（C／OU）</span>
-          <span><i class="dot dot-works"></i>官方工程／城規申請</span>
-          <span><i class="dot dot-route"></i>3D 步行路線</span>
-          <span><i class="dot dot-lib"></i>公共設施（政府）</span>
-          <span><i class="dot dot-park"></i>停車場/EV</span>
-          <span><i class="dot dot-med"></i>診所/醫院</span>
+          <span><i class="dot dot-works"></i>工程／城規</span>
+          <span><i class="dot dot-route"></i>3D 步行</span>
+          <span><i class="dot dot-lib"></i>公共設施</span>
+          <span><i class="dot dot-park"></i>車位/EV</span>
+          <span><i class="dot dot-med"></i>診所</span>
         </div>
-        <div class="map-basis-bar" id="mapBasisBar">地圖基準：地政總署底圖 · 城規會 OZP · 康文署／食環署官方公共設施 · 3D 行人網絡</div>
+        <div class="map-basis-bar" id="mapBasisBar">地政總署底圖 · 城規會 OZP · 康文署／食環署公共設施 · 3D 行人網絡</div>
       </section>
 
-      <!-- Commute Annual Cost + 3D Walkability -->
+      <!-- Commute Cost (Custom Office!) + 3D Walkability -->
       <section class="summary-terrain-grid">
         <div class="card annual-card">
           <div class="card-head-row">
             <div>
-              <h3>⏱️ 雙人通勤年成本（18 區 · 240 日）</h3>
-              <p class="card-sub">揀你同另一半返工地點</p>
+              <h3>⏱️ 返工通勤年成本（240 日）</h3>
+              <p class="card-sub">搜你公司地址，即計真實時間與車費</p>
             </div>
+            <button type="button" id="toggleCompanionBtn" class="ghost-btn-dark">+ 同行者</button>
           </div>
-          <div class="dual-hub-row">
-            <label class="hub-select-wrap"><span>👤 你返邊區</span><select id="hub1Select" class="hub-select"></select></label>
-            <label class="hub-select-wrap"><span>👥 另一半返邊區</span><select id="hub2Select" class="hub-select"></select></label>
+
+          <!-- Set My Office Box -->
+          <div class="office-setter" id="officeShell">
+            <span class="office-icon">🏢</span>
+            <input id="officeInput" type="text" autocomplete="off" placeholder="設定我嘅公司（例：太古坊、科學園、葵芳）" aria-label="設定公司地址" />
+            <button id="officeClearBtn" class="office-clear hidden" type="button" aria-label="清除公司">✕</button>
+            <div id="officeDropdown" class="search-dropdown hidden"></div>
+          </div>
+
+          <div class="dual-hub-row single-default" id="hubSelectRow">
+            <label class="hub-select-wrap"><span>📍 或揀常用區域</span><select id="hub1Select" class="hub-select"></select></label>
+            <label class="hub-select-wrap hidden" id="hub2Wrap"><span>👥 同行者返邊區</span><select id="hub2Select" class="hub-select"></select></label>
           </div>
           <div class="hub-tabs" id="hubTabs"></div>
           <div class="annual-hero" id="annualHero"></div>
@@ -210,7 +254,7 @@
         <div class="card terrain-card">
           <div class="card-head-row">
             <div>
-              <h3>🥾 真實行路痛苦指數（3D 步行）</h3>
+              <h3>🥾 3D 行路斜度</h3>
               <p id="terrainSub" class="card-sub">--</p>
             </div>
           </div>
@@ -224,45 +268,42 @@
 
       <!-- PART A: 1–5 -->
       <div class="section-divider">
-        <span class="sec-kicker">前半 · 1–5</span>
-        <h3>日常體驗層</h3>
-        <span class="sec-sub">交通 · 公共／商業配套 · 校網 · 環境 · 樓宇</span>
+        <span class="sec-kicker">1–5</span>
+        <h3>🏠 日常體驗</h3>
       </div>
       <section class="layers-grid" id="dailyLayersGrid" aria-label="日常體驗層 1 至 5"></section>
 
       <!-- PART B: 6–8 -->
       <section class="pro-section-shell" aria-label="專業核查層 6 至 8">
         <div class="section-divider pro-divider">
-          <span class="sec-kicker kicker-pro">後半 · 6–8</span>
-          <h3>斜坡與地勢 · 醫療（A&amp;E）· 規劃與工程</h3>
-          <span class="sec-sub">點擊各卡「ⓘ 數據基準」查看計算來源</span>
+          <span class="sec-kicker kicker-pro">6–8</span>
+          <h3>⛰️ 斜坡 · 🏥 急症 · 🏗️ 規劃工程</h3>
         </div>
         <div class="layers-grid pro-grid" id="proLayersGrid"></div>
       </section>
 
       <!-- Ten Years Soul Card -->
       <section class="soul-card" aria-label="十年後嘅你">
-        <div class="soul-kicker">⏳ 買樓前停一停諗</div>
+        <div class="soul-kicker">⏳ 停一停諗</div>
         <h3 id="tenYearsTitle">十年後嘅你，仲啱住嗎？</h3>
         <p id="tenYearsText"></p>
       </section>
 
-      <!-- Buyer Checklist + Viewing Schedule + Copy AA Script + Official Links -->
+      <!-- Buyer Checklist + Official Links -->
       <section class="card checklist-card" aria-labelledby="checklistHeading">
         <div class="card-head-row">
           <div>
-            <h3 id="checklistHeading">睇樓檢查清單（自動儲存勾選）</h3>
-            <p class="card-sub">已填入此地址斜坡編號、城規申請及工程名</p>
+            <h3 id="checklistHeading">✅ 睇樓清單（自動儲）</h3>
           </div>
           <div class="checklist-head-actions">
-            <button id="copyAaBtn" class="ghost-btn-dark" type="button">📋 複製問 AA</button>
-            <span id="checklistProgress" class="meta-pill">0 / 0 已確認</span>
+            <button id="copyAaBtn" class="ghost-btn-dark" type="button">📋 問 AA</button>
+            <span id="checklistProgress" class="meta-pill">0 / 0</span>
           </div>
         </div>
         <div id="viewingScheduleBar" class="viewing-schedule-bar"></div>
         <div id="checklistItems" class="checklist-items"></div>
         <div class="official-links-wrap">
-          <div class="official-links-title">🔗 官方核實入口</div>
+          <div class="official-links-title">🔗 官方核實</div>
           <div id="officialLinksRow" class="official-links-row"></div>
         </div>
       </section>
@@ -273,26 +314,55 @@
         <p class="disclaimer-tc" id="disclaimerTc"></p>
         <p class="disclaimer-en" id="disclaimerEn"></p>
         <details class="sources-details">
-          <summary>查看公開數據來源連結</summary>
+          <summary>🔗 查看公開數據來源</summary>
           <ul id="sourcesList"></ul>
         </details>
       </footer>
     </section>
 
+    <!-- Quick-Pick B Modal (when clicking "⚖️ 搵個盤同佢比") -->
+    <section id="quickPickModal" class="compare-drawer hidden" aria-label="揀盤 B 對比">
+      <div class="compare-card quick-pick-card">
+        <div class="card-head-row">
+          <div>
+            <h3>⚖️ 揀邊個盤同「<span id="qpSlotAName">--</span>」比？</h3>
+            <p class="card-sub">輸入心水屋苑或直接撳熱門樓盤</p>
+          </div>
+          <button id="closeQpBtn" class="ghost-btn-dark" type="button">關閉</button>
+        </div>
+        <div class="search-shell" id="qpShell" style="max-width:100%;">
+          <div class="search-input-wrap" style="border:1.5px solid #cbd5e1; box-shadow:none;">
+            <input id="qpInput" type="text" autocomplete="off" placeholder="搜尋盤 B（例：沙田第一城、太古城、堅道 100 號）" />
+          </div>
+          <div id="qpDropdown" class="search-dropdown hidden"></div>
+        </div>
+        <div class="qp-presets">
+          <button class="qp-chip" type="button" data-lat="22.2869" data-lng="114.2173" data-name="太古城" data-sub="東區">太古城</button>
+          <button class="qp-chip" type="button" data-lat="22.3863" data-lng="114.2036" data-name="沙田第一城" data-sub="沙田區">沙田第一城</button>
+          <button class="qp-chip" type="button" data-lat="22.2845" data-lng="114.2148" data-name="康怡花園" data-sub="東區">康怡花園</button>
+          <button class="qp-chip" type="button" data-lat="22.4567" data-lng="114.0029" data-name="嘉湖山莊" data-sub="元朗區">嘉湖山莊</button>
+          <button class="qp-chip" type="button" data-lat="22.2830" data-lng="114.1425" data-name="西營盤高街" data-sub="中西區">西營盤高街</button>
+          <button class="qp-chip" type="button" data-lat="22.2815" data-lng="114.1510" data-name="堅道 100 號" data-sub="中西區">堅道 100 號</button>
+        </div>
+      </div>
+    </section>
+
     <!-- Comparison Modal -->
-    <section id="compareDrawer" class="compare-drawer hidden" aria-label="兩個地址並排對比">
+    <section id="compareDrawer" class="compare-drawer hidden" aria-label="A vs B 對比">
       <div class="compare-card">
         <div class="card-head-row">
           <div>
             <h3>⚖️ A vs B 對比（中性差異，唔計總分）</h3>
-            <p class="card-sub">跟隨目前所選返工地點計算</p>
+            <p class="card-sub" id="compareCommuteSub">跟隨目前所選返工地點計算</p>
           </div>
           <div class="compare-actions">
+            <button id="downloadComparePdfBtn" class="btn-primary" type="button">📄 決策紙 (PDF)</button>
             <button id="shareCompareBtn" class="ghost-btn-dark" type="button">🔗 複製連結</button>
             <button id="clearCompareBtn" class="ghost-btn-dark" type="button">清空</button>
             <button id="closeCompareBtn" class="ghost-btn-dark" type="button">關閉</button>
           </div>
         </div>
+        <div id="compareHeroStrip" class="compare-hero-strip"></div>
         <div id="compareTableWrap" class="compare-table-wrap"></div>
       </div>
     </section>

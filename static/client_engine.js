@@ -330,20 +330,90 @@ async function ensureAssets() {
   if (assetsPromise) return assetsPromise;
   assetsPromise = (async () => {
     const j = (u) => fetch(u).then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
-    const [lidar, offFac, pWorks, fares] = await Promise.all([
+    const [lidar, offFac, pWorks, fares, schools] = await Promise.all([
       loadRaster(`${FLOOD_CDN}/hk_lidar_flood.png`).catch(() => null),
       j("./data/hk_official_facilities.json"),
       j("./data/hk_planned_works.json"),
       j("./data/mtr_fares.json"),
+      j("./data/hk_schools.json"),
     ]);
+    const fareIdx = {};
+    if (Array.isArray(fares?.stations)) fares.stations.forEach((s, i) => { fareIdx[s] = i; });
     return {
       lidar,
       officialFacs: offFac.items || [],
       plannedWorks: pWorks.projects || [],
       fares: fares || {},
+      fareIdx,
+      schools: schools.items || [],
     };
   })();
   return assetsPromise;
+}
+
+function lookupMtrFare(assets, src, dst) {
+  if (!assets || !src || !dst) return null;
+  if (src === dst) return 0;
+  const f = assets.fares || {};
+  if (Array.isArray(f.grid) && assets.fareIdx && src in assets.fareIdx && dst in assets.fareIdx) {
+    const v = f.grid[assets.fareIdx[src]][assets.fareIdx[dst]];
+    if (typeof v === "number") return v;
+  }
+  const v = f[`${src}-${dst}`] ?? f[`${dst}-${src}`];
+  return typeof v === "number" ? v : null;
+}
+
+function queryNearbySchools(items, lat, lng, mtrCode, isNonMtr = false) {
+  const b = { kg: [], pri: [], sec: [], uni: [] };
+  for (const row of (items || [])) {
+    if (row.length < 6) continue;
+    const [cat, name, sla, slo, finTc, extra] = row;
+    if (!b[cat]) continue;
+    const dM = haversineM(lat, lng, +sla, +slo);
+    if (cat === "uni") {
+      const est = isNonMtr ? null : mtrRouteEst(mtrCode, extra);
+      const tMin = est ? est.minutes + 6 : Math.max(10, Math.round(dM / 450));
+      b.uni.push({ name_tc: name, type_tc: finTc, mtr_code: extra, dist_km: +(dM / 1000).toFixed(1), transit_min: tMin });
+    } else {
+      if (dM > 3500) continue;
+      b[cat].push({ name_tc: name, type_tc: finTc, district_tc: extra, dist_m: Math.round(dM), walk_min: Math.max(1, Math.round(dM * 1.25 / 75)) });
+    }
+  }
+  for (const k of ["kg", "pri", "sec"]) b[k] = b[k].sort((a, c) => a.dist_m - c.dist_m).slice(0, 3);
+  b.uni = b.uni.sort((a, c) => (a.transit_min - c.transit_min) || (a.dist_km - c.dist_km)).slice(0, 3);
+  return b;
+}
+
+export async function estimateCustomCommute(report, office) {
+  if (!report || !office || office.lat == null || office.lng == null) return null;
+  const assets = await ensureAssets();
+  const tr = (report.layers || []).find((l) => l.id === "traffic");
+  const homeMtr = tr?.nearest_mtr?.[0];
+  if (!homeMtr) return null;
+  const isNonMtr = Boolean(tr.is_non_mtr);
+  const offMtr = findNearestMtr(+office.lat, +office.lng)[0];
+  const offWalkMin = Math.min(25, Math.max(2, Math.round(offMtr.straight_m * 1.25 / 75)));
+  const est = mtrRouteEst(homeMtr.code, offMtr.code);
+  if (!est) return null;
+  const homeWalk = isNonMtr ? 0 : (homeMtr.walk_min || 5);
+  const oneWay = homeWalk + est.minutes + offWalkMin;
+  const dailyRt = oneWay * 2;
+  const annHrs = Math.round((dailyRt * 240) / 60);
+  const fare = lookupMtrFare(assets, homeMtr.code, offMtr.code);
+  return {
+    dest_code: "OFFICE",
+    dest: office.name_tc || "我的公司",
+    dest_mtr: offMtr.name_tc,
+    off_walk_min: offWalkMin,
+    transfers: est.transfers,
+    rail_only: isNonMtr,
+    one_way_min: oneWay,
+    daily_roundtrip_min: dailyRt,
+    annual_hours: annHrs,
+    annual_days: +(annHrs / 24).toFixed(1),
+    single_fare_hkd: fare,
+    annual_fare_hkd: fare != null ? Math.round(fare * 480) : null,
+  };
 }
 
 function queryOfficialFacs(items, lat, lng, radiusM = 1500) {
@@ -1196,7 +1266,7 @@ export async function clientSearchAddresses(q) {
 function buildEnvLayerJs(osm, flight, pending = false) {
   if (pending) {
     return {
-      id: "environment", group: "daily", title_tc: "環境舒適層（24h・西斜）",
+      id: "environment", group: "daily", title_tc: "環境舒適",
       level: "mid", badge_tc: "載入中…", pending: true,
       headline_tc: "正補充周邊噪音源及西斜估算…",
       explanation_tc: `${flight.note_tc}`,
@@ -1216,7 +1286,7 @@ function buildEnvLayerJs(osm, flight, pending = false) {
     if (c.waste_or_bus_350m > 0) { stress += 1; al.push(`近${osm.waste_bus_labels.join("／")}`); }
     const westExp = c.west_buildings_90m <= 3;
     return {
-      id: "environment", group: "daily", title_tc: "環境舒適層（24h・西斜）",
+      id: "environment", group: "daily", title_tc: "環境舒適",
       level: stress >= 4 ? "poor" : (stress >= 2 ? "mid" : "good"),
       badge_tc: stress >= 4 ? "壓力偏高" : (stress >= 2 ? "留意時段" : "相對寧靜"),
       headline_tc: al.length ? `距離估算：${al.slice(0, 3).join("、")}。` : "周邊 180–350m 未見明顯噪音或氣味源。",
@@ -1354,7 +1424,7 @@ export async function clientBuildReport(lat, lng, name, sub) {
     const est = mtrRouteEst(mtr.code, code);
     if (!est) continue;
     const ow = baseWalk + est.minutes, dr = ow * 2, ah = Math.round((dr * 240) / 60);
-    const f = assets.fares[`${mtr.code}-${code}`] ?? assets.fares[`${code}-${mtr.code}`] ?? null;
+    const f = lookupMtrFare(assets, mtr.code, code);
     commuteHubs.push({
       dest_code: code, dest: label, transfers: est.transfers, rail_only: isNonMtr,
       one_way_min: ow, daily_roundtrip_min: dr, annual_hours: ah, annual_days: +(ah / 24).toFixed(1),
@@ -1402,7 +1472,7 @@ export async function clientBuildReport(lat, lng, name, sub) {
     ];
   }
   const layerTraffic = {
-    id: "traffic", group: "daily", title_tc: "交通層（步程與接駁）", level: l1Lv, badge_tc: l1Bg,
+    id: "traffic", group: "daily", title_tc: "交通", level: l1Lv, badge_tc: l1Bg,
     headline_tc: l1Headline, explanation_tc: l1Exp, basis_tc: WALK_BASIS_TC,
     is_estimate: true, is_non_mtr: isNonMtr, nearest_mtr: nearestMtrs, elevation_profile: elevProf,
     commute_annual: commuteAnnual, commute_hubs: commuteHubs, carparks, metrics: l1Metrics,
@@ -1424,7 +1494,7 @@ export async function clientBuildReport(lat, lng, name, sub) {
   if (pet0 && pet0.dist_m <= 1000) exRec.push(`寵物公園 ${pet0.dist_m}m`);
   if (bch0 && bch0.dist_m <= 1500) exRec.push(`泳灘 ${bch0.dist_m}m`);
   const l2 = {
-    id: "amenities", group: "daily", title_tc: "生活配套層（公共／商業）", level: recLv, badge_tc: recLbl,
+    id: "amenities", group: "daily", title_tc: "生活配套", level: recLv, badge_tc: recLbl,
     headline_tc: recSum,
     explanation_tc: "只列政府公共／商業設施，排除他盤私家會所及專項場地。" + (exRec.length ? ` 另見：${exRec.join("、")}。` : ""),
     basis_tc: "康文署及食環署 CSDI 官方場地（標為「公共設施（政府）」，已剔除划艇／射箭等專項場地及他盤私家設施）；超市由 OSM 補充（標為「商業設施」）。",
@@ -1438,19 +1508,20 @@ export async function clientBuildReport(lat, lng, name, sub) {
     ],
   };
 
-  // Layer 3: School net
+  // Layer 3: School net + Official EDB Top-3 Schools & Universities
+  const nearbySchools = queryNearbySchools(assets.schools, lat, lng, mtr.code, isNonMtr);
   const secTxt = poa.secondary ? `${poa.secondary.code}（${poa.secondary.district_tc}）` : "未有提供";
   const l3 = {
-    id: "school_family", group: "daily", title_tc: "校網／家庭層", level: poa.net_code ? "good" : "mid", badge_tc: poa.net_code ? `${poa.net_code} 校網` : "未查到校網",
+    id: "school_family", group: "daily", title_tc: "校網與學校", level: poa.net_code ? "good" : "mid", badge_tc: poa.net_code ? `${poa.net_code} 校網` : "未查到校網",
     headline_tc: poa.net_code ? `小一 ${poa.net_code} 校網 · 中學 ${secTxt}。` : "教育局界線暫未匹配到此座標。",
     explanation_tc: poa.net_code ? `涵蓋：${poa.area_tc || "詳見教育局手冊"}。` : "請以教育局最新派位手冊核實。",
-    basis_tc: "教育局 (EDB) CSDI 官方小一校網界線；幼稚園由 OSM 補充（使用權／收生未確認）。",
-    is_estimate: false, poa,
+    basis_tc: "教育局 (EDB) 官方小一校網界線及學校名錄（幼稚園／小學／中學）＋香港 13 間大學院校。",
+    is_estimate: false, poa, nearby_schools: nearbySchools,
     metrics: [
-      { label: "小學校網 (EDB)", value: poa.net_code ? `${poa.net_code} 校網` : "未有提供" },
-      { label: "中學校網 (EDB)", value: secTxt },
-      { label: "最近幼稚園*", value: "背景補充中…" },
-      { label: "核實建議", value: "以教育局最新手冊為準" },
+      { label: "🎒 小學校網", value: poa.net_code ? `${poa.net_code} 校網` : "未有提供" },
+      { label: "🏫 中學校網", value: secTxt },
+      { label: "🧸 最近幼稚園", value: nearbySchools.kg[0] ? `${nearbySchools.kg[0].name_tc} (${nearbySchools.kg[0].dist_m}m)` : "未見" },
+      { label: "🎓 最近大學", value: nearbySchools.uni[0] ? `${nearbySchools.uni[0].name_tc.split(" (")[0]} (~${nearbySchools.uni[0].transit_min}分)` : "—" },
     ],
   };
 
@@ -1463,7 +1534,7 @@ export async function clientBuildReport(lat, lng, name, sub) {
   const bdTxt = bdItems.length ? `近年入伙新盤 ${bdItems[0].year}年（${bdItems[0].units}伙）` : "150m 內無近年新發入伙紙";
   const hadTxt = hadItems.length ? hadItems[0].ocomm_tc : "未匹配業委會（請查 BMIS）";
   const l5 = {
-    id: "building_community", group: "daily", title_tc: "樓宇同社區層",
+    id: "building_community", group: "daily", title_tc: "樓宇社區",
     level: "mid", badge_tc: (bdItems.length || hadItems.length) ? "有新盤／法團" : "官方查核",
     headline_tc: `${bdTxt} · ${hadTxt}。`,
     explanation_tc: "樓齡近或過 30 年必查強制驗樓與大維修基金。",
@@ -1499,7 +1570,7 @@ export async function clientBuildReport(lat, lng, name, sub) {
     l6Exp = "低地／平地社區一般毋須分擔大額坡費。";
   }
   const l6 = {
-    id: "safety_slope", group: "pro", title_tc: "斜坡與地勢層（坡費核查）",
+    id: "safety_slope", group: "pro", title_tc: "斜坡地勢",
     level: l6Lv, badge_tc: l6Bg, headline_tc: l6Headline, explanation_tc: l6Exp,
     basis_tc: "CEDD 已登記人造斜坡名單 (CSDI 50m，含 SLOPE_NO 及維修責任方) ＋ 地政總署 LiDAR 地面高程（裸地 mPD，不含平台高度）。",
     is_estimate: false, elev_mpd: elevMpd, slopes50,
@@ -1519,7 +1590,7 @@ export async function clientBuildReport(lat, lng, name, sub) {
   const h1 = hosps[0];
   const p24 = HOSPITALS_PRIV_24H.map((p) => ({ name_tc: p.nameTc, lat: p.lat, lng: p.lng, ...driveEst(lat, lng, p) })).sort((a, b) => a.drive_min - b.drive_min)[0];
   const l7 = {
-    id: "medical", group: "pro", title_tc: "醫療層（A&E 急症）",
+    id: "medical", group: "pro", title_tc: "醫療急症",
     level: (h1.drive_min <= 12 && !h1.ferry_required) ? "good" : (h1.drive_min <= 22 && !h1.ferry_required ? "mid" : "poor"),
     badge_tc: (h1.drive_min <= 12 && !h1.ferry_required) ? "急症就近" : (h1.drive_min <= 22 && !h1.ferry_required ? "車程一般" : "急症偏遠"),
     headline_tc: `公立急症：${h1.name_tc}（約 ${h1.drive_min} 分）${h1.t45p50 ? ` · 次緊急中位 ${h1.t45p50}` : ""}。`,
@@ -1546,7 +1617,7 @@ export async function clientBuildReport(lat, lng, name, sub) {
   else { l8Lv = "good"; l8Bg = "周邊用途較穩"; l8Headline = "周邊未見近期城規申請或大型工程。" + (grnLabels.length ? `（近 ${grnLabels[0]}）` : ""); }
   const l8Exp = (ozp.site_zone ? `本址屬「${translateOzpCode(ozp.site_zone.zone, ozp.site_zone.desc_tc).display_tc}」。` : "") + ((plannedWorks.length || tpbItems.length) ? "OZP 與工期或會修訂，詳見下列官方專頁。" : "OZP 用途仍可能申請改劃。");
   const l8 = {
-    id: "future", group: "pro", title_tc: "規劃與工程層（OZP）", level: l8Lv, badge_tc: l8Bg,
+    id: "future", group: "pro", title_tc: "規劃工程", level: l8Lv, badge_tc: l8Bg,
     headline_tc: l8Headline, explanation_tc: l8Exp,
     basis_tc: "城規會法定大綱圖 (OZP) 及 S12A/S16 申請 ＋ CEDD／路政署／發展局／渠務署官方公開工程。",
     projects: plannedWorks.slice(0, 6), tpb_apps: tpbItems, ozp,
