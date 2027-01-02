@@ -435,9 +435,25 @@ function matchEstateProfile(estates, lat, lng, queryName) {
   };
 }
 
+let faresOnlyPromise = null;
+async function ensureFaresOnly() {
+  if (assetsPromise) return assetsPromise;
+  if (!faresOnlyPromise) {
+    faresOnlyPromise = fetch("./data/mtr_fares.json")
+      .then((r) => (r.ok ? r.json() : {}))
+      .catch(() => ({}))
+      .then((fares) => {
+        const fareIdx = {};
+        if (Array.isArray(fares?.stations)) fares.stations.forEach((s, i) => { fareIdx[s] = i; });
+        return { fares: fares || {}, fareIdx };
+      });
+  }
+  return faresOnlyPromise;
+}
+
 export async function estimateCustomCommute(report, office) {
   if (!report || !office || office.lat == null || office.lng == null) return null;
-  const assets = await ensureAssets();
+  const assets = await ensureFaresOnly();
   const tr = (report.layers || []).find((l) => l.id === "traffic");
   const homeMtr = tr?.nearest_mtr?.[0];
   if (!homeMtr) return null;
@@ -1165,7 +1181,7 @@ async function fetchOsm(lat, lng) {
   const key = `${lat.toFixed(3)},${lng.toFixed(3)}`;
   const cached = osmMem.get(key);
   if (cached && Date.now() - cached.ts < 900000) return cached.data;
-  const q = `[out:json][timeout:8];(nwr(around:1200,${lat},${lng})["amenity"="library"];nwr(around:1200,${lat},${lng})["leisure"="sports_centre"];nwr(around:900,${lat},${lng})["leisure"~"^(park|nature_reserve)$"];nwr(around:1500,${lat},${lng})["boundary"="national_park"];nwr(around:600,${lat},${lng})["amenity"="marketplace"];nwr(around:600,${lat},${lng})["shop"="supermarket"];nwr(around:350,${lat},${lng})["amenity"~"^(restaurant|cafe|fast_food|bank|post_office|pharmacy)$"];nwr(around:350,${lat},${lng})["shop"="convenience"];nwr(around:800,${lat},${lng})["amenity"~"^(kindergarten|childcare)$"];nwr(around:1000,${lat},${lng})["amenity"~"^(clinic|hospital)$"];nwr(around:1000,${lat},${lng})["amenity"~"^(community_centre|social_facility)$"];nwr(around:250,${lat},${lng})["amenity"="fire_station"];nwr(around:120,${lat},${lng})["amenity"="school"];node(around:300,${lat},${lng})["highway"="bus_stop"];way(around:500,${lat},${lng})["waterway"~"^(river|stream|canal|drain)$"];way(around:500,${lat},${lng})["natural"="coastline"];way(around:180,${lat},${lng})["highway"~"^(motorway|trunk|primary)$"];way(around:180,${lat},${lng})["railway"~"^(rail|light_rail|subway)$"];way(around:350,${lat},${lng})["highway"]["tunnel"="yes"];nwr(around:350,${lat},${lng})["landuse"="industrial"];nwr(around:350,${lat},${lng})["amenity"~"^(waste_disposal|waste_transfer_station|bus_station)$"];way(around:100,${lat},${lng})["building"];);out tags center;`;
+  const q = `[out:json][timeout:8];(nwr(around:1200,${lat},${lng})["amenity"="library"];nwr(around:1200,${lat},${lng})["leisure"="sports_centre"];nwr(around:900,${lat},${lng})["leisure"~"^(park|nature_reserve)$"];nwr(around:1500,${lat},${lng})["boundary"="national_park"];nwr(around:600,${lat},${lng})["amenity"="marketplace"];nwr(around:600,${lat},${lng})["shop"~"^(supermarket|convenience|mall)$"];nwr(around:500,${lat},${lng})["amenity"="pharmacy"];nwr(around:350,${lat},${lng})["amenity"~"^(restaurant|cafe|fast_food|bank|post_office)$"];nwr(around:800,${lat},${lng})["amenity"~"^(kindergarten|childcare)$"];nwr(around:1000,${lat},${lng})["amenity"~"^(clinic|hospital)$"];nwr(around:1000,${lat},${lng})["amenity"~"^(community_centre|social_facility)$"];nwr(around:250,${lat},${lng})["amenity"="fire_station"];nwr(around:120,${lat},${lng})["amenity"="school"];node(around:300,${lat},${lng})["highway"="bus_stop"];way(around:500,${lat},${lng})["waterway"~"^(river|stream|canal|drain)$"];way(around:500,${lat},${lng})["natural"="coastline"];way(around:180,${lat},${lng})["highway"~"^(motorway|trunk|primary)$"];way(around:180,${lat},${lng})["railway"~"^(rail|light_rail|subway)$"];way(around:350,${lat},${lng})["highway"]["tunnel"="yes"];nwr(around:350,${lat},${lng})["landuse"="industrial"];nwr(around:350,${lat},${lng})["amenity"~"^(waste_disposal|waste_transfer_station|bus_station)$"];way(around:100,${lat},${lng})["building"];);out tags center;`;
   let elems = null;
   for (const u of ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter"]) {
     try {
@@ -1175,8 +1191,8 @@ async function fetchOsm(lat, lng) {
   }
   if (!elems) return { available: false };
   const lists = { libraries: [], sports: [], parks: [], country_parks: [], markets: [], supermarkets: [], kindergartens: [], clinics_hospitals: [], community: [] };
-  const c = { food_services_350m: 0, essentials_300m: 0, supermarket_300m: 0, market_300m: 0, pharmacy_300m: 0, convenience_300m: 0, bus_stops_300m: 0, major_roads_180m: 0, elevated_rail_180m: 0, railway_180m: 0, fire_station_250m: 0, school_120m: 0, tunnel_350m: 0, industrial_350m: 0, waste_or_bus_350m: 0, buildings_100m: 0, west_buildings_90m: 0 };
-  const rdNames = [], seenRd = new Set(), wb = new Set(); let minW = null, minC = null;
+  const c = { food_services_350m: 0, essentials_300m: 0, supermarket_500m: 0, market_500m: 0, pharmacy_500m: 0, convenience_500m: 0, mall_500m: 0, supermarket_300m: 0, market_300m: 0, pharmacy_300m: 0, convenience_300m: 0, bus_stops_300m: 0, major_roads_180m: 0, elevated_rail_180m: 0, railway_180m: 0, fire_station_250m: 0, school_120m: 0, tunnel_350m: 0, industrial_350m: 0, waste_or_bus_350m: 0, buildings_100m: 0, west_buildings_90m: 0 };
+  const rdNames = [], seenRd = new Set(), wb = new Set(); let minW = null, minC = null, nearestMall = null;
   for (const el of elems) {
     const t = el.tags || {};
     const la = el.lat ?? el.center?.lat, lo = el.lon ?? el.center?.lon;
@@ -1201,11 +1217,12 @@ async function fetchOsm(lat, lng) {
     }
     if (t.highway === "bus_stop" && d <= 310) c.bus_stops_300m++;
     if (d <= 360 && (["restaurant","cafe","fast_food","bank","post_office","pharmacy"].includes(t.amenity) || t.shop === "convenience")) c.food_services_350m++;
-    if (d <= 310) {
-      if (t.shop === "supermarket") { c.supermarket_300m++; c.essentials_300m++; }
-      if (t.amenity === "marketplace") { c.market_300m++; c.essentials_300m++; }
-      if (t.amenity === "pharmacy") { c.pharmacy_300m++; c.essentials_300m++; }
-      if (t.shop === "convenience") { c.convenience_300m++; c.essentials_300m++; }
+    if (d <= 510) {
+      if (t.shop === "supermarket") { c.supermarket_500m++; c.essentials_300m++; if (d <= 310) c.supermarket_300m++; }
+      if (t.amenity === "marketplace") { c.market_500m++; c.essentials_300m++; if (d <= 310) c.market_300m++; }
+      if (t.amenity === "pharmacy") { c.pharmacy_500m++; c.essentials_300m++; if (d <= 310) c.pharmacy_300m++; }
+      if (t.shop === "convenience") { c.convenience_500m++; c.essentials_300m++; if (d <= 310) c.convenience_300m++; }
+      if (t.shop === "mall") { c.mall_500m++; c.essentials_300m++; if (nm && (!nearestMall || d < nearestMall[0])) nearestMall = [d, nm]; }
     }
     if (["motorway","trunk","primary"].includes(t.highway) && t.tunnel !== "yes" && d <= 220) { c.major_roads_180m++; const rn = t["name:zh"] || t.name || ""; if (rn && !seenRd.has(rn) && rdNames.length < 3) { seenRd.add(rn); rdNames.push(rn); } }
     if (t.highway && t.tunnel === "yes" && d <= 380) c.tunnel_350m++;
@@ -1223,7 +1240,7 @@ async function fetchOsm(lat, lng) {
     for (const x of arr) { const k = x.name.replace(/\s+/g, "").toLowerCase(); if (!s.has(k)) { s.add(k); out.push(x); if (out.length >= lim) break; } }
     return out;
   };
-  const data = { available: true, counts: c, libraries: ded(lists.libraries, 5), sports: ded(lists.sports, 5), parks: ded(lists.parks, 6), country_parks: ded(lists.country_parks, 3), markets: ded(lists.markets, 5), supermarkets: ded(lists.supermarkets, 6), kindergartens: ded(lists.kindergartens, 6), clinics_hospitals: ded(lists.clinics_hospitals, 6), community: ded(lists.community, 5), major_road_names: rdNames, waste_bus_labels: [...wb], min_waterway_m: minW != null ? Math.round(minW) : null, min_coast_m: minC != null ? Math.round(minC) : null };
+  const data = { available: true, counts: c, libraries: ded(lists.libraries, 5), sports: ded(lists.sports, 5), parks: ded(lists.parks, 6), country_parks: ded(lists.country_parks, 3), markets: ded(lists.markets, 5), supermarkets: ded(lists.supermarkets, 6), kindergartens: ded(lists.kindergartens, 6), clinics_hospitals: ded(lists.clinics_hospitals, 6), community: ded(lists.community, 5), major_road_names: rdNames, waste_bus_labels: [...wb], nearest_mall: nearestMall ? nearestMall[1] : "", min_waterway_m: minW != null ? Math.round(minW) : null, min_coast_m: minC != null ? Math.round(minC) : null };
   osmMem.set(key, { ts: Date.now(), data });
   return data;
 }
@@ -1333,49 +1350,88 @@ export async function clientSearchAddresses(q) {
   return out.slice(0, 8);
 }
 
+function cleanTpbSummary(text, maxLen = 58) {
+  const s = String(text || "").replace(/\s+/g, " ").trim();
+  if (s.length <= maxLen) return s;
+  let cut = s.slice(0, maxLen);
+  const pIdx = Math.max(...["。", "；", "，", "、", "）", ")"].map((p) => cut.lastIndexOf(p)));
+  if (pIdx >= maxLen - 14) cut = cut.slice(0, pIdx);
+  cut = cut.replace(/[的及與以作為在之於、，；：:\s]+$/, "").trim();
+  return (cut || s.slice(0, maxLen)).replace(/[、，；。]+$/, "") + "…";
+}
+
+function formatEssentialsLabel(osm) {
+  const c = osm.counts || {};
+  const tokens = [];
+  if ((c.mall_500m || 0) > 0) {
+    const nm = osm.nearest_mall || "";
+    tokens.push(nm && nm.length <= 8 ? `🏬 ${nm}` : `🏬 商場${c.mall_500m}`);
+  }
+  if ((c.supermarket_500m || 0) > 0) tokens.push(`🛒 超市${c.supermarket_500m}`);
+  if ((c.market_500m || 0) > 0) tokens.push(`🥬 街市${c.market_500m}`);
+  if ((c.convenience_500m || 0) > 0) tokens.push(`🏪 便利店${c.convenience_500m}`);
+  if ((c.pharmacy_500m || 0) > 0) tokens.push(`💊 藥房${c.pharmacy_500m}`);
+  if ((c.food_services_350m || 0) > 0) tokens.push(`🍜 食肆~${c.food_services_350m}`);
+  const retailCnt = (c.supermarket_500m || 0) + (c.convenience_500m || 0) + (c.pharmacy_500m || 0);
+  if (!tokens.length) return "OSM 未完整收錄（留意商場／地舖）";
+  let lbl = tokens.slice(0, 4).join(" · ");
+  if (retailCnt === 0) lbl += "（細舖未全錄）";
+  return lbl;
+}
+
 function buildEnvLayerJs(osm, flight, pending = false) {
   if (pending) {
     return {
       id: "environment", group: "daily", title_tc: "環境舒適",
       level: "mid", badge_tc: "載入中…", pending: true,
+      noise_severity: "pending", buildings_100m: null,
       headline_tc: "正補充周邊噪音源及西斜估算…",
       explanation_tc: `${flight.note_tc}`,
       is_estimate: true, stress_score: 0, west_sun_exposed: false,
-      metrics: ["主幹道／鐵路*", "消防局／學校／總站*", "隧道／工業／航道*", "西斜／採光遮擋*"].map((k) => ({ label: k, value: "載入中…" })),
+      metrics: ["🚗 主幹道／🚆 鐵路*", "🚒 消防／🏫 學校／🚌 總站*", "🚇 隧道／🏭 工業／✈️ 航道*", "☀️ 西斜／採光遮擋*"].map((k) => ({ label: k, value: "載入中…" })),
     };
   }
   if (osm.available) {
     const c = osm.counts, al = []; let stress = 0;
     if (c.major_roads_180m > 0) { stress += 2; al.push(`近主幹道${osm.major_road_names.length ? `（${osm.major_road_names.join("、")}）` : ""}`); }
     if (c.elevated_rail_180m > 0) { stress += 2; al.push("180m 內有架空鐵路"); } else if (c.railway_180m > 0) { stress += 1; al.push("180m 內近鐵路"); }
-    if (c.fire_station_250m > 0) { stress += 1; al.push("250m 內有消防局"); }
-    if (c.school_120m > 0) { stress += 1; al.push("120m 內有學校"); }
+    if (c.fire_station_250m > 0) { stress += 1; al.push("250m 內有消防局（夜間響咹風險）"); }
+    if (c.school_120m > 0) { stress += 1; al.push("120m 內有學校（早會鐘聲）"); }
     if (flight.near_corridor) { stress += 1; al.push("近機場航道*"); }
-    if (c.tunnel_350m > 0) { stress += 1; al.push("350m 內有隧道口"); }
+    if (c.tunnel_350m > 0) { stress += 1; al.push("350m 內有隧道口／排風風險"); }
     if (c.industrial_350m > 0) { stress += 1; al.push("350m 內有工業區"); }
     if (c.waste_or_bus_350m > 0) { stress += 1; al.push(`近${osm.waste_bus_labels.join("／")}`); }
     const westExp = c.west_buildings_90m <= 3;
+    let noiseSev = "low", lv = "good", bg = "低干擾 · 相對寧靜";
+    let hl = "低干擾環境（估算）：周邊 180–350m 未見主幹道、架空鐵路或大型總站，整體較靜（仍建議早晚實測）。";
+    if (stress >= 4) {
+      noiseSev = "high"; lv = "poor"; bg = "高干擾風險";
+      hl = `高噪音／氣味風險（估算）：${al.slice(0, 3).join("、")}。低層向街位夜晚或難開窗，務必早晚實地開窗試聽。`;
+    } else if (stress >= 2) {
+      noiseSev = "mid"; lv = "mid"; bg = "中度干擾 · 留意時段";
+      hl = `中度干擾（估算）：${al.slice(0, 3).join("、")}。留意早晚繁忙時段低頻車聲或排氣，建議親身開窗測試。`;
+    }
     return {
       id: "environment", group: "daily", title_tc: "環境舒適",
-      level: stress >= 4 ? "poor" : (stress >= 2 ? "mid" : "good"),
-      badge_tc: stress >= 4 ? "壓力偏高" : (stress >= 2 ? "留意時段" : "相對寧靜"),
-      headline_tc: al.length ? `距離估算：${al.slice(0, 3).join("、")}。` : "周邊 180–350m 未見明顯噪音或氣味源。",
-      explanation_tc: `${westExp ? "西面少遮擋，留意下午西斜" : "西面有建築遮擋，視乎樓層"}；100m 內約 ${c.buildings_100m} 幢樓。非實測，建議早晚實地聽。`,
+      level: lv, badge_tc: bg, noise_severity: noiseSev, buildings_100m: c.buildings_100m,
+      headline_tc: hl,
+      explanation_tc: `${westExp ? "西面少遮擋，留意下午西斜" : "西面有建築遮擋，視乎樓層"}；100m 內約 ${c.buildings_100m} 幢樓。非實測，建議早晚實地開窗試聽。`,
       is_estimate: true, stress_score: stress, west_sun_exposed: westExp,
       metrics: [
-        { label: "主幹道／鐵路 (180m*)", value: `${c.major_roads_180m} / ${c.railway_180m}（架空${c.elevated_rail_180m}）` },
-        { label: "消防局／學校／總站*", value: `${c.fire_station_250m} / ${c.school_120m} / ${c.waste_or_bus_350m}` },
-        { label: "隧道／工業／航道*", value: `${c.tunnel_350m} / ${c.industrial_350m} / ${flight.near_corridor ? "近" : "遠"}` },
-        { label: "西斜／採光遮擋*", value: westExp ? "西斜較明顯" : "西面有遮擋" },
+        { label: "🚗 主幹道／🚆 鐵路*", value: `${c.major_roads_180m} / ${c.railway_180m}（架空${c.elevated_rail_180m}）` },
+        { label: "🚒 消防／🏫 學校／🚌 總站*", value: `${c.fire_station_250m} / ${c.school_120m} / ${c.waste_or_bus_350m}` },
+        { label: "🚇 隧道／🏭 工業／✈️ 航道*", value: `${c.tunnel_350m} / ${c.industrial_350m} / ${flight.near_corridor ? "近" : "遠"}` },
+        { label: "☀️ 西斜／採光遮擋*", value: westExp ? "西斜較明顯" : "西面有遮擋" },
       ],
     };
   }
   return {
-    id: "environment", group: "daily", title_tc: "環境舒適層（24h・西斜）",
-    level: "mid", badge_tc: "待查（離線）", headline_tc: "公開地圖暫時繁忙，未作推測。",
+    id: "environment", group: "daily", title_tc: "環境舒適",
+    level: "mid", badge_tc: "待查（離線）", noise_severity: "pending", buildings_100m: null,
+    headline_tc: "公開地圖暫時繁忙，未作推測。",
     explanation_tc: `${flight.note_tc} 建議早晚親身聽噪音及確認西斜。`,
     is_estimate: true, stress_score: 0, west_sun_exposed: false,
-    metrics: ["主幹道／鐵路*", "消防局／學校／總站*", "隧道／工業／航道*", "西斜／採光遮擋*"].map((k) => ({ label: k, value: "未有提供" })),
+    metrics: ["🚗 主幹道／🚆 鐵路*", "🚒 消防／🏫 學校／🚌 總站*", "🚇 隧道／🏭 工業／✈️ 航道*", "☀️ 西斜／採光遮擋*"].map((k) => ({ label: k, value: "未有提供" })),
   };
 }
 
@@ -1406,7 +1462,7 @@ export async function clientEnrichOsm(lat, lng) {
     amenPatch = {
       essentials_300m: c.essentials_300m,
       food_services_350m: c.food_services_350m,
-      essentials_label: `超${c.supermarket_300m} 街${c.market_300m} 藥${c.pharmacy_300m} 便${c.convenience_300m}（食肆約${c.food_services_350m}）`,
+      essentials_label: formatEssentialsLabel(osm),
       supermarkets: osm.supermarkets || [],
       kindergartens: osm.kindergartens || [],
       clinics_hospitals: osm.clinics_hospitals || [],
@@ -1520,10 +1576,10 @@ export async function clientBuildReport(lat, lng, name, sub) {
     l1Headline = `${islandName || "非港鐵區"}：距離最近港鐵 ${(mtr.straight_m / 1000).toFixed(1)}km，不計步行。`;
     l1Exp = `出入靠${islandName ? "渡輪／島內步行" : "巴士、小巴或輕鐵"}。` + (carparks.available ? ` 800m ${carparks.count_800m} 停車場（${carparks.ev_count_800m} EV）。` : "");
     l1Metrics = [
-      { label: "最近港鐵（非步行）", value: `${mtr.name_tc}（${(mtr.straight_m / 1000).toFixed(1)}km）` },
-      { label: "停車場／EV (800m)", value: carparks.available ? `${carparks.count_800m} 個 (${carparks.ev_count_800m} EV)` : "未有提供" },
-      { label: "通勤計算基準", value: "抵港鐵站後車程" },
-      { label: "接駁方式", value: islandName ? "渡輪／島內交通" : "巴士／小巴／輕鐵" },
+      { label: "🚇 最近港鐵（非步行）", value: `${mtr.name_tc}（${(mtr.straight_m / 1000).toFixed(1)}km）` },
+      { label: "🅿️ 800m 車位／EV", value: carparks.available ? `${carparks.count_800m} 個 (${carparks.ev_count_800m} EV)` : "未有提供" },
+      { label: "⏱️ 通勤計算基準", value: "抵港鐵站後車程" },
+      { label: "🚌 接駁方式", value: islandName ? "渡輪／島內交通" : "巴士／小巴／輕鐵" },
     ];
   } else {
     l1Lv = (mtr.walk_min <= 8 && elevProf.terrain_level === "good") ? "good" : (elevProf.terrain_level === "poor" || mtr.walk_min > 15 ? "poor" : "mid");
@@ -1532,7 +1588,9 @@ export async function clientBuildReport(lat, lng, name, sub) {
     const cpPart = carparks.available ? ` · 800m 內 ${carparks.count_800m} 停車場（${carparks.ev_count_800m} EV）` : "";
     l1Headline = `往${mtr.name_tc}站 ${mtr.walk_min} 分（${elevProf.terrain_label_tc}）${cpPart}。`;
     if (is3dpn) {
-      const bfTxt = bfInfo.available ? `無障礙 ${bfInfo.walk_m}m（+${bfInfo.detour_m}m）` : "未見全段無障礙";
+      const bfTxt = bfInfo.available
+        ? (bfInfo.detour_m > 0 ? `無障礙 ${bfInfo.walk_m}m（+${bfInfo.detour_m}m 改經斜道／升降機避開扶手梯／梯級）` : `無障礙同路（${bfInfo.walk_m}m）`)
+        : "未見全段無障礙";
       const hlTxt = elevProf.route_highlights?.length ? `經${elevProf.route_highlights.slice(0, 2).join("→")}；` : "";
       l1Exp = `${hlTxt}詳見上方 3D 步程圖；${bfTxt}${gStr}。`;
     } else {
@@ -1570,15 +1628,15 @@ export async function clientBuildReport(lat, lng, name, sub) {
   const l2 = {
     id: "amenities", group: "daily", title_tc: "生活配套", level: recLv, badge_tc: recLbl,
     headline_tc: recSum,
-    explanation_tc: "只列政府公共／商業設施，排除他盤私家會所及專項場地。" + (exRec.length ? ` 另見：${exRec.join("、")}。` : ""),
-    basis_tc: "康文署及食環署 CSDI 官方場地（標為「公共設施（政府）」，已剔除划艇／射箭等專項場地及他盤私家設施）；超市由 OSM 補充（標為「商業設施」）。",
+    explanation_tc: "只列政府公共／商業設施，排除他盤私家會所及專項場地；街市只計食環署公眾街市（未含屋苑／領展私營街市）。" + (exRec.length ? ` 另見：${exRec.join("、")}。` : ""),
+    basis_tc: "康文署及食環署 CSDI 官方場地（已剔除專項場地及他盤私家設施；未涵蓋屋苑或領展私營街市）；500m 商圈由 OSM 補充，漏標商場細舖不當作 0。",
     is_estimate: false, essentials_300m: null,
     recreation_livability: { rec_500m: rec500, rec_1000m: rec1000, ozp_green_ratio_pct: greenPct, level: recLv, label_tc: recLbl, summary_tc: recSum, nearest_pool: sp0, nearest_pet_park: pet0, nearest_beach: bch0 },
     metrics: [
-      { label: "公園／休憩（公共）", value: fmtPoi(pkNear) },
-      { label: "體育館／圖書館（公共）", value: (sc0 && lib0) ? `${sc0.dist_m}m / ${lib0.dist_m}m` : fmtPoi(sc0 || lib0) },
-      { label: "街市（公共 FEHD）", value: fmtPoi(mkt0) },
-      { label: "300m 補給（商業*）", value: "背景補充中…" },
+      { label: "🌳 公園／休憩（公共）", value: fmtPoi(pkNear) },
+      { label: "🏸 體育館／📚 圖書館", value: (sc0 && lib0) ? `${sc0.dist_m}m / ${lib0.dist_m}m` : fmtPoi(sc0 || lib0) },
+      { label: "🥬 公眾街市（食環署）", value: fmtPoi(mkt0) },
+      { label: "🛒 500m 商圈補給*", value: "背景補充中…" },
     ],
   };
 
@@ -1613,9 +1671,10 @@ export async function clientBuildReport(lat, lng, name, sub) {
     level: estateProfile.age_max >= 30 ? "mid" : "good",
     badge_tc: estateProfile.age_max >= 30 ? `樓齡 ${estateProfile.age_max} 年 · 查維修` : `樓齡約 ${estateProfile.age_min} 年`,
     headline_tc: `${estateProfile.name_tc}（${estateProfile.type_tc}）：${estateProfile.year_label_tc} · ${estateProfile.scale_label_tc}。`,
-    explanation_tc: estateProfile.age_max >= 30
+    explanation_tc: (estateProfile.age_max >= 30
       ? "樓齡滿 30 年，必查屋宇署強制驗樓（MBIS）進度、大維修基金及近期業委會紀錄。"
-      : "規模與入伙年份參考公開資料；實際保養及維修基金請核實法團紀錄。",
+      : "規模與入伙年份參考公開資料；實際保養及維修基金請核實法團紀錄。")
+      + ((estateProfile.units || 0) >= 3000 ? " 大型屋苑規模，一般二手交投與估價覆蓋較廣；實際請查近期成交。" : ((estateProfile.units || 0) >= 800 ? " 中大型屋苑規模，流通度一般較單幢穩定；實際請查近期成交。" : "")),
     basis_tc: `${estateProfile.source_tag}；另輔以屋宇署佔用許可證 (BDMD56) 及民政處業委會名單 (OCOMM_INDEX)；密度由 OSM 補充。`,
     is_estimate: true, bd_recent_op: bdItems, had_ocomm: hadItems, estate_profile: estateProfile,
     metrics: [
@@ -1632,10 +1691,10 @@ export async function clientBuildReport(lat, lng, name, sub) {
     basis_tc: "屋宇署佔用許可證 (BDMD56) 及民政處業委會名單 (OCOMM_INDEX)；密度由 OSM 補充。",
     is_estimate: true, bd_recent_op: bdItems, had_ocomm: hadItems, estate_profile: null,
     metrics: [
-      { label: "近年入伙紙 (150m)", value: bdItems.length ? `${bdItems[0].year}年 (${bdItems[0].dist_m}m)` : "未見新盤" },
-      { label: "業委會 (HAD 100m)", value: hadItems.length ? hadItems[0].ocomm_tc : "請查 BMIS" },
-      { label: "100m 建築密度*", value: "背景補充中…" },
-      { label: "官方查冊", value: "百樓圖網／BMIS" },
+      { label: "📄 近年入伙紙 (150m)", value: bdItems.length ? `${bdItems[0].year}年 (${bdItems[0].dist_m}m)` : "未見新盤" },
+      { label: "📋 業委會 (HAD 100m)", value: hadItems.length ? hadItems[0].ocomm_tc : "請查 BMIS" },
+      { label: "🏗️ 100m 建築密度*", value: "背景補充中…" },
+      { label: "🔍 官方查冊", value: "百樓圖網／BMIS" },
     ],
   };
 
@@ -1666,10 +1725,10 @@ export async function clientBuildReport(lat, lng, name, sub) {
     basis_tc: "CEDD 已登記人造斜坡名單 (CSDI 50m，含 SLOPE_NO 及維修責任方) ＋ 地政總署 LiDAR 地面高程（裸地 mPD，不含平台高度）。",
     is_estimate: false, elev_mpd: elevMpd, slopes50,
     metrics: [
-      { label: "地面高程 (LiDAR)", value: elevMpd != null ? `${elevMpd} mPD` : "未有提供" },
-      { label: "50m 註冊斜坡", value: sc50 != null ? `${sc50} 幅` : "暫未連線" },
-      { label: "疑涉私人維修", value: sc50 != null ? `${sp50} 幅` : "—" },
-      { label: "核查系統", value: "CEDD 香港斜坡安全" },
+      { label: "⛰️ 地面高程 (LiDAR)", value: elevMpd != null ? `${elevMpd} mPD` : "未有提供" },
+      { label: "📐 50m 註冊斜坡", value: sc50 != null ? `${sc50} 幅` : "暫未連線" },
+      { label: "⚠️ 疑涉私人維修", value: sc50 != null ? `${sp50} 幅` : "—" },
+      { label: "🔍 核查系統", value: "CEDD 香港斜坡安全" },
     ],
   };
 
@@ -1688,10 +1747,10 @@ export async function clientBuildReport(lat, lng, name, sub) {
     explanation_tc: `24h 私院：${p24.name_tc}（約 ${p24.drive_min} 分）；醫管局更新：${ha.update_time || "暫未連線"}。`,
     basis_tc: AE_BASIS_TC, hospitals: hosps.slice(0, 2), private_24h: p24,
     metrics: [
-      { label: "最近公立急症室", value: `${h1.name_tc} (${h1.drive_min}分)` },
-      { label: "第 3 / 4–5 類中位", value: `${h1.t3p50 || "—"} / ${h1.t45p50 || "—"}` },
-      { label: "24h 私院門診*", value: `${p24.name_tc} (${p24.drive_min}分)` },
-      { label: "附近診所／醫院*", value: "背景補充中…" },
+      { label: "🚑 最近公立急症室", value: `${h1.name_tc} (${h1.drive_min}分)` },
+      { label: "⏳ 第 3 / 4–5 類中位", value: `${h1.t3p50 || "—"} / ${h1.t45p50 || "—"}` },
+      { label: "🏥 24h 私院門診*", value: `${p24.name_tc} (${p24.drive_min}分)` },
+      { label: "🩺 附近診所／醫院*", value: "背景補充中…" },
     ],
   };
 
@@ -1713,10 +1772,10 @@ export async function clientBuildReport(lat, lng, name, sub) {
     basis_tc: "城規會法定大綱圖 (OZP) 及 S12A/S16 申請 ＋ CEDD／路政署／發展局／渠務署官方公開工程。",
     projects: plannedWorks.slice(0, 6), tpb_apps: tpbItems, ozp,
     metrics: [
-      { label: "OZP 圖則", value: ozp.available ? ozp.plan_no : "未有提供" },
-      { label: "250m 城規申請", value: tpbApps.available ? `${tpbItems.length} 宗` : "待查" },
-      { label: "官方計劃工程", value: `${plannedWorks.length} 項` },
-      { label: "200m 綠化／休憩", value: ozp.available ? `約 ${ozp.green_ratio_pct ?? 0}%` : "未有提供" },
+      { label: "🗺️ OZP 圖則", value: ozp.available ? ozp.plan_no : "未有提供" },
+      { label: "📋 250m 城規申請", value: tpbApps.available ? `${tpbItems.length} 宗` : "待查" },
+      { label: "🏗️ 官方計劃工程", value: `${plannedWorks.length} 項` },
+      { label: "🌿 200m 綠化／休憩", value: ozp.available ? `約 ${ozp.green_ratio_pct ?? 0}%` : "未有提供" },
     ],
   };
 
@@ -1733,20 +1792,25 @@ export async function clientBuildReport(lat, lng, name, sub) {
     const pNos = slopes50.items.filter((x) => x.is_private).map((x) => x.slope_no).slice(0, 2);
     red_flags.push({ tone: "mid", title: `疑涉私人斜坡 ${sp50} 幅${pNos.length ? `（${pNos.join(", ")}）` : ""}`, text: "或須攤分坡費，簽約前必查公契與 HKSS。" });
   }
-  if (tpbItems.length) red_flags.push({ tone: "mid", title: `250m 城規申請 ${tpbItems[0].case_no}`, text: `${tpbItems[0].type_tc}：${tpbItems[0].use_tc.slice(0, 28)}` });
+  if (tpbItems.length) red_flags.push({ tone: "mid", title: `250m 城規申請 ${tpbItems[0].case_no}`, text: `${tpbItems[0].type_tc}：${cleanTpbSummary(tpbItems[0].use_tc, 58)}` });
   else if (hasCda) red_flags.push({ tone: "mid", title: "200m 內見綜合發展區 (CDA)", text: "具重建／遮景風險提示，宜查空地動向。" });
   else if (nearPubHsg.length) red_flags.push({ tone: "mid", title: `650m 擬建公營房屋 (${nearPubHsg[0].dist_m}m)`, text: `${nearPubHsg[0].name_tc} · ${nearPubHsg[0].status_tc}` });
   if (h1.drive_min > 20 || h1.ferry_required) red_flags.push({ tone: "mid", title: `急症車程偏長（約 ${h1.drive_min} 分）`, text: `最近為${h1.name_tc}。` });
 
   const suitable_for = [], think_twice_for = [];
-  if (!isNonMtr && elevProf.terrain_level === "good" && mtr.walk_min <= 8) suitable_for.push("推 BB 車、長輩或怕行斜路家庭");
-  if (rec500 >= 2) suitable_for.push(`重視公共公園／運動（500m ${rec500} 處）`);
-  if (cenAnn && cenAnn.one_way_min <= 35 && !isNonMtr) suitable_for.push(`中環上班族（約 ${cenAnn.annual_days} 日/年）`);
-  if (poa.net_code) suitable_for.push(`睇重 ${poa.net_code}／${poa.secondary?.code || ""} 校網家庭`);
+  if (!isNonMtr && elevProf.terrain_level === "good" && h1.drive_min <= 15 && !h1.ferry_required) suitable_for.push(`幫父母買／長輩：全平路無障礙可達＋${h1.drive_min}分到公立急症`);
+  else if (!isNonMtr && elevProf.terrain_level === "good" && mtr.walk_min <= 8) suitable_for.push("推 BB 車、長輩或怕行斜路家庭");
+  if (poa.net_code && rec500 >= 2) suitable_for.push(`有小朋友家庭：${poa.net_code} 校網＋500m ${rec500} 個公共公園`);
+  else {
+    if (rec500 >= 2) suitable_for.push(`重視公共公園／運動（500m ${rec500} 處）`);
+    if (poa.net_code) suitable_for.push(`睇重 ${poa.net_code}／${poa.secondary?.code || ""} 校網家庭`);
+  }
+  if (cenAnn && cenAnn.one_way_min <= 35 && !isNonMtr) suitable_for.push(`首置上班族：返中環約 ${cenAnn.annual_days} 日/年`);
   if (carparks.ev_count_800m >= 1) suitable_for.push("揸電動車、要就近充電嘅車主");
   if (!suitable_for.length) suitable_for.push("重視特定屋苑條件嘅買家");
 
-  if (!isNonMtr && elevProf.terrain_level === "poor") think_twice_for.push("行動不便長輩或日日推 BB 車家庭");
+  if (!isNonMtr && elevProf.terrain_level === "poor") think_twice_for.push("幫父母買／行動不便長輩（需爬坡或多梯級）");
+  if (estateProfile && estateProfile.age_max >= 30) think_twice_for.push(`首置預算緊絀者（樓齡約 ${estateProfile.age_max} 年，須預留大維修緩衝）`);
   if (h1.drive_min > 18 || h1.ferry_required) think_twice_for.push("想 15 分鐘到急症室嘅家庭");
   if (tpbItems.length || hasCda || nearPubHsg.length) think_twice_for.push("極度介意隔離地盤或遮景風險");
   if (sp50 > 0) think_twice_for.push("唔想承擔潛在斜坡維修費");

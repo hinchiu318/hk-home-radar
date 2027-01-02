@@ -58,18 +58,37 @@ const HUB_COORDS = {
   AIR: [22.3160, 113.9367, "機場"], LOK: [22.5145, 114.0656, "落馬洲"], LOW: [22.5282, 114.1133, "羅湖"],
 };
 
+function loadSavedCostPrefs() {
+  try {
+    const o = JSON.parse(localStorage.getItem("hkhr_cost_prefs") || "null");
+    if (o && typeof o === "object") return o;
+  } catch {}
+  return {};
+}
+const savedOffInit = loadSavedOffice();
+const savedCostInit = loadSavedCostPrefs();
+
 const state = {
   currentReport: null,
   slotA: null,
   slotB: null,
-  hub1: "CEN",
+  hub1: savedOffInit ? "OFFICE" : "CEN",
   hub2: "",
   showCompanion: false,
-  myOffice: loadSavedOffice(),
+  myOffice: savedOffInit,
   customCommuteCache: new WeakMap(),
   activeLens: "all",
   activeSchoolTab: "kg",
   schoolLocalOnly: false,
+  unitFacing: "unknown",
+  costPrefs: {
+    price: Number(savedCostInit.price) || 600,
+    area: Number(savedCostInit.area) || 450,
+    ltv: Number(savedCostInit.ltv) || 0.7,
+    rate: Number(savedCostInit.rate) || 3.5,
+    mgmtManual: false,
+    mgmt: 3.8,
+  },
   quickPickTarget: "B",
   dualPickA: null,
   dualPickB: null,
@@ -158,6 +177,14 @@ const els = {
   walkBadgesRow: document.getElementById("walkBadgesRow"),
   walkRouteNote: document.getElementById("walkRouteNote"),
   painVerdictBar: document.getElementById("painVerdictBar"),
+
+  hcPrice: document.getElementById("hcPrice"),
+  hcArea: document.getElementById("hcArea"),
+  hcLtv: document.getElementById("hcLtv"),
+  hcRate: document.getElementById("hcRate"),
+  hcMgmt: document.getElementById("hcMgmt"),
+  hcResultsGrid: document.getElementById("hcResultsGrid"),
+  hcRepairNote: document.getElementById("hcRepairNote"),
 
   dailyLayersGrid: document.getElementById("dailyLayersGrid"),
   proLayersGrid: document.getElementById("proLayersGrid"),
@@ -331,8 +358,6 @@ function getHouseholdCommuteSync(report, h1Code = state.hub1, h2Code = state.hub
 
 function syncLayer1CommuteCard() {
   if (!state.currentReport) return;
-  const hh = getHouseholdCommuteSync(state.currentReport, state.hub1, state.hub2);
-  if (!hh) return;
   const card = els.dailyLayersGrid?.querySelector('[data-layer-id="traffic"]');
   if (!card) return;
   const boxes = card.querySelectorAll(".metric-box");
@@ -340,6 +365,17 @@ function syncLayer1CommuteCard() {
   const box4 = boxes[3];
   const sp = box4.querySelector("span"), st = box4.querySelector("strong");
   if (!sp || !st) return;
+  if (state.hub1 === "OFFICE" && state.myOffice) {
+    const cache = state.customCommuteCache.get(state.currentReport);
+    const ck = `${state.myOffice.lat.toFixed(4)},${state.myOffice.lng.toFixed(4)}`;
+    if (!cache?.[ck]) {
+      sp.textContent = `🏢 返${state.myOffice.name_tc}年時間／費*`;
+      st.textContent = "計算中…";
+      return;
+    }
+  }
+  const hh = getHouseholdCommuteSync(state.currentReport, state.hub1, state.hub2);
+  if (!hh) return;
   const destLbl = hh.a.dest_code === "OFFICE" ? `🏢 返${hh.a.dest}` : `⏱️ 返${hh.a.dest}`;
   const farePart = hh.totFare != null ? ` / $${hh.totFare.toLocaleString()}` : "";
   sp.textContent = `${destLbl}年時間／費*`;
@@ -402,6 +438,7 @@ async function renderAnnualCommute(trafficLayer) {
     ${splitHtml}
     <div class="annual-fare">${fareTxt}</div>${notesHtml}`;
   syncLayer1CommuteCard();
+  renderHoldingCost();
 }
 
 // =====================================================================
@@ -616,8 +653,11 @@ function renderElevationChart(trafficLayer, groundMpd) {
     const bf = prof.barrier_free || {};
     const b = [`<span class="walk-pill ${cov >= 60 ? "ok" : "info"}">☂️ ${cov}%</span>`, `<span class="walk-pill ${st >= 3 ? "warn" : (st >= 1 ? "info" : "ok")}">樓梯 ${st}</span>`];
     if (es > 0 || li > 0) b.push(`<span class="walk-pill ok">扶手梯 ${es} · 升降機 ${li}</span>`);
-    if (bf.available === true) b.push(`<span class="walk-pill ${bf.detour_m <= 150 ? "ok" : "warn"}">♿ ${bf.walk_m}m</span>`);
-    else if (bf.available === false) b.push(`<span class="walk-pill warn">♿ 未見全段</span>`);
+    if (bf.available === true) {
+      b.push(bf.detour_m > 0
+        ? `<span class="walk-pill ${bf.detour_m <= 150 ? "ok" : "warn"}">♿ 無障礙 ${bf.walk_m}m（+${bf.detour_m}m 改經斜道／升降機）</span>`
+        : `<span class="walk-pill ok">♿ 無障礙同路 ${bf.walk_m}m</span>`);
+    } else if (bf.available === false) b.push(`<span class="walk-pill warn">♿ 未見全段無障礙</span>`);
     els.walkBadgesRow.innerHTML = b.join("");
     els.walkRouteNote.textContent = prof.route_highlights?.length ? `經：${prof.route_highlights.join(" → ")}` : "";
   } else {
@@ -694,6 +734,70 @@ function renderSchoolSelectorHtml(layer) {
   return `<div class="school-bar-row"><div class="school-tabs">${tabs.map(([k, lbl]) => `<button type="button" class="school-tab ${k === tab ? "active" : ""}" data-sch-tab="${k}">${lbl}</button>`).join("")}</div>${filterBtn}</div><div class="school-top3">${listHtml}</div>`;
 }
 
+function renderHoldingCost() {
+  if (!els.hcResultsGrid) return;
+  const priceWan = Math.max(50, Number(els.hcPrice.value) || 600);
+  const area = Math.max(80, Number(els.hcArea.value) || 450);
+  const ltv = Number(els.hcLtv.value) || 0.7;
+  const ratePct = Math.max(0.1, Number(els.hcRate.value) || 3.5);
+  const mgmtPsf = Math.max(0, Number(els.hcMgmt.value) || 0);
+
+  const calcPmt = (principal, annRatePct, yrs = 30) => {
+    const r = (annRatePct / 100) / 12;
+    const n = yrs * 12;
+    if (r <= 0) return principal / n;
+    return principal * (r * Math.pow(1 + r, n)) / (Math.pow(1 + r, n) - 1);
+  };
+  const loan = priceWan * 10000 * ltv;
+  const pmt0 = Math.round(calcPmt(loan, ratePct));
+  const pmt1 = Math.round(calcPmt(loan, ratePct + 1));
+  const pmt2 = Math.round(calcPmt(loan, ratePct + 2));
+
+  const mgmtMo = Math.round(area * mgmtPsf);
+  // Rough HK rates (5% of RV) + Gov rent (3% of RV), RV ~ 3% gross yield proxy -> ~0.2% of price/yr -> /12
+  const ratesRentMo = Math.round((priceWan * 10000 * 0.03 * 0.08) / 12);
+
+  const hh = state.currentReport ? getHouseholdCommuteSync(state.currentReport, state.hub1, state.hub2) : null;
+  const commMo = hh?.totFare != null ? Math.round(hh.totFare / 12) : null;
+  const totalMo = pmt0 + mgmtMo + ratesRentMo + (commMo || 0);
+
+  const commLabel = hh ? `返${hh.a.dest}` : "通勤";
+  const commSub = commMo != null ? `${commLabel}（八達通年費 ÷ 12）` : "此線車費暫未有提供";
+
+  els.hcResultsGrid.innerHTML = `
+    <div class="hc-tile"><span>🏦 每月供款 (30年)</span><strong>HK$${pmt0.toLocaleString()}</strong><small>加息 +1% → $${pmt1.toLocaleString()} · +2% → $${pmt2.toLocaleString()}</small></div>
+    <div class="hc-tile"><span>🏢 管理費 ＋ 差餉地租*</span><strong>HK$${(mgmtMo + ratesRentMo).toLocaleString()}</strong><small>管理費 $${mgmtMo.toLocaleString()} ＋ 差餉／地租估算 $${ratesRentMo.toLocaleString()}</small></div>
+    <div class="hc-tile"><span>🚇 通勤月費*</span><strong>${commMo != null ? `HK$${commMo.toLocaleString()}` : "未有提供"}</strong><small>${esc(commSub)}</small></div>
+    <div class="hc-tile total"><span>💰 每月總支出估算</span><strong>HK$${totalMo.toLocaleString()}</strong><small>未計大維修攤分及水電煤雜費</small></div>`;
+
+  document.querySelectorAll(".hc-pill").forEach((b) => b.classList.toggle("active", Number(b.dataset.hcPrice) === priceWan));
+
+  const ep = state.currentReport?.layers?.find((l) => l.id === "building_community")?.estate_profile;
+  if (ep && ep.age_max >= 30) {
+    els.hcRepairNote.className = "hc-repair-note";
+    els.hcRepairNote.innerHTML = `⚠️ <strong>大維修緩衝提示（${esc(ep.name_tc)}樓齡約 ${ep.age_max} 年）</strong>：滿 30 年屋苑須留意強制驗樓（MBIS）及外牆大維修。香港業界常見參考每戶約 <strong>HK$3–15 萬</strong>（視乎法團基金與工程規模，亦有高有低），建議落訂前必向管理處問清實數。`;
+  } else if (ep) {
+    els.hcRepairNote.className = "hc-repair-note soft";
+    els.hcRepairNote.innerHTML = `ℹ️ <strong>${esc(ep.name_tc)}</strong> 樓齡約 ${ep.age_min}–${ep.age_max} 年，短期強制驗樓壓力相對較低，仍建議核實屋苑維修基金結餘。`;
+  } else {
+    els.hcRepairNote.className = "hc-repair-note soft";
+    els.hcRepairNote.innerHTML = `ℹ️ 未匹配公開屋苑樓齡；如屬舊樓，落訂前請預留大維修緩衝並查核百樓圖網。`;
+  }
+}
+
+function buildFacingNoteHtml(layer) {
+  const f = state.unitFacing || "unknown";
+  const dens = layer.buildings_100m ?? state.currentReport?.osm_buildings_100m ?? null;
+  const openWest = Boolean(layer.west_sun_exposed);
+  if (f === "unknown") return `<div class="facing-note">揀選單位窗向，結合周邊密度（${dens != null ? `100m 約 ${dens} 幢` : "載入中"}）提示西斜與冬天採光。</div>`;
+  if (f === "west") {
+    return `<div class="facing-note warn">${openWest ? "🔥 高風險西斜：西面建築遮擋少，夏天 14:30–18:00 明顯曝曬，冷氣電費會較高（建議晴天下午實測）。" : "⚠️ 留意西斜：周邊有部分建築遮擋，高層開揚位仍易受下午太陽直曬，低層則視乎座距。"}</div>`;
+  }
+  if (f === "south") return `<div class="facing-note good">☀️ 傳統較理想座向：夏避西斜、冬有斜陽且通風較順${dens != null && dens >= 14 ? "（但周邊樓較密，低層要睇採光距）" : ""}。</div>`;
+  if (f === "east") return `<div class="facing-note good">🌤️ 朝早有陽光、下午涼爽少西斜；但冬天午後室內或較快轉暗，留意衣物晾曬時間。</div>`;
+  return `<div class="facing-note">❄️ 少西斜曝曬，但冬天較難入日照、相對易潮濕（回南天要靠抽濕機）。</div>`;
+}
+
 function buildLayerCardHtml(layer, num) {
   const isPro = layer.group === "pro";
   const icon = LAYER_ICONS[layer.id] || "📌";
@@ -707,6 +811,20 @@ function buildLayerCardHtml(layer, num) {
     extra += `<div class="rec-strip"><span>🏃 500m：${rec.rec_500m} 處</span><span>🌳 1km：${rec.rec_1000m} 處</span>${rec.ozp_green_ratio_pct != null ? `<span>綠化：${rec.ozp_green_ratio_pct}%</span>` : ""}</div>`;
   }
   if (layer.id === "school_family") extra += renderSchoolSelectorHtml(layer);
+  if (layer.id === "environment") {
+    const sev = layer.noise_severity || "pending";
+    extra += `<div class="noise-meter" aria-label="噪音干擾等級">
+      <span class="nm-step low ${sev === "low" ? "active" : ""}">🔇 低干擾</span>
+      <span class="nm-step mid ${sev === "mid" ? "active" : ""}">🔊 中度留意</span>
+      <span class="nm-step high ${sev === "high" ? "active" : ""}">🚨 高干擾風險</span>
+    </div>`;
+    const fOpts = [["unknown", "未定"], ["west", "向西／西北"], ["south", "向南／東南"], ["east", "向東"], ["north", "向北"]];
+    extra += `<div class="facing-box">
+      <div class="facing-lbl">🧭 單位座向（西斜／日照估算）：</div>
+      <div class="facing-tabs">${fOpts.map(([k, lbl]) => `<button type="button" class="facing-tab ${state.unitFacing === k ? "active" : ""}" data-facing="${k}">${lbl}</button>`).join("")}</div>
+      ${buildFacingNoteHtml(layer)}
+    </div>`;
+  }
   if (layer.id === "safety_slope") {
     const sItems = layer.slopes50?.items || [];
     if (sItems.length) extra += `<div class="slope-list">${sItems.map((s) => `<span class="slope-chip ${s.is_private ? "priv" : ""}">${esc(s.slope_no)} · ${s.dist_m ?? "--"}m · ${s.is_private ? "疑私坡" : "政府"}</span>`).join("")}</div>`;
@@ -762,6 +880,12 @@ function renderLayersOnly(report) {
   els.dailyLayersGrid.querySelectorAll("[data-sch-local]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.schoolLocalOnly = !state.schoolLocalOnly;
+      renderLayersOnly(report);
+    });
+  });
+  els.dailyLayersGrid.querySelectorAll("[data-facing]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.unitFacing = btn.dataset.facing;
       renderLayersOnly(report);
     });
   });
@@ -948,7 +1072,8 @@ function buildComparePayload(A, B) {
     { lbl: "⛰️ 地面高程 (LiDAR)", val: (r) => { const s = gl(r, "safety_slope"); return s.elev_mpd != null ? `${s.elev_mpd} mPD` : "—"; }, score: () => null },
     { lbl: "⛰️ 50m 註冊斜坡", val: (r) => { const s = gl(r, "safety_slope").slopes50 || {}; return s.available ? `${s.count_50m} 幅（私${s.private_count}）` : "—"; }, score: (r) => (gl(r, "safety_slope").slopes50 || {}).private_count, dir: "min", tag: "私坡少" },
     { lbl: "🏥 最近急症室", val: (r) => { const h = (gl(r, "medical").hospitals || [])[0]; return h ? `${h.name_tc}（${h.drive_min}分）` : "—"; }, score: (r) => ((gl(r, "medical").hospitals || [])[0] || {}).drive_min, dir: "min", tag: "較近" },
-    { lbl: "🏗️ 城規 / 官方工程", val: (r) => { const f = gl(r, "future"); return `${(f.tpb_apps || []).length} 宗 / ${(f.projects || []).length} 項`; }, score: (r) => ((gl(r, "future").tpb_apps || []).length * 10) + (gl(r, "future").projects || []).length, dir: "min", tag: "較少" },
+    { lbl: "📋 250m 城規申請", val: (r) => `${(gl(r, "future").tpb_apps || []).length} 宗`, score: (r) => (gl(r, "future").tpb_apps || []).length, dir: "min", tag: "申請較少" },
+    { lbl: "🏗️ 附近官方工程", val: (r) => `${(gl(r, "future").projects || []).length} 項`, score: () => null },
   ];
 
   const rows = defs.map((d) => {
@@ -1111,9 +1236,21 @@ function renderReport(report) {
   els.thinkTwiceList.innerHTML = (fit.think_twice_for || []).map((t) => `<li>${esc(t)}</li>`).join("");
 
   const trafficLayer = report.layers.find((l) => l.id === "traffic");
+  // Auto-suggest neutral management fee $/sqft by estate type/age unless manually edited
+  if (!state.costPrefs.mgmtManual && els.hcMgmt) {
+    const ep = report.layers.find((l) => l.id === "building_community")?.estate_profile;
+    let sug = 3.8;
+    if (ep) sug = (ep.type_tc === "公屋" || ep.type_tc === "居屋" || ep.type_tc === "租置公屋") ? 2.0 : (ep.age_max >= 30 ? 3.2 : 4.8);
+    els.hcMgmt.value = String(sug);
+  }
+  if (els.hcPrice) els.hcPrice.value = String(state.costPrefs.price);
+  if (els.hcArea) els.hcArea.value = String(state.costPrefs.area);
+  if (els.hcLtv) els.hcLtv.value = String(state.costPrefs.ltv);
+  if (els.hcRate) els.hcRate.value = String(state.costPrefs.rate);
+  renderLayersOnly(report);
   renderAnnualCommute(trafficLayer);
   renderElevationChart(trafficLayer, groundMpd);
-  renderLayersOnly(report);
+  renderHoldingCost();
 
   const ty = report.ten_years_prompt || {};
   els.tenYearsTitle.textContent = ty.title_tc || "十年後嘅你，仲啱住嗎？";
@@ -1149,7 +1286,8 @@ function applyOsmPatch(report, patch, seq) {
       }
     }
     const l2 = report.layers.find((l) => l.id === "amenities");
-    if (l2) { l2.essentials_300m = ap.essentials_300m; const m = (l2.metrics || []).find((x) => x.label.includes("300m")); if (m) m.value = ap.essentials_label; }
+    if (l2) { l2.essentials_300m = ap.essentials_300m; const m = (l2.metrics || []).find((x) => x.label.includes("商圈") || x.label.includes("補給") || x.label.includes("300m") || x.label.includes("500m")); if (m) m.value = ap.essentials_label; }
+    if (ap.buildings_100m != null) report.osm_buildings_100m = ap.buildings_100m;
     const l5 = report.layers.find((l) => l.id === "building_community");
     if (l5) { const dl = ap.buildings_100m >= 14 ? "高密度" : (ap.buildings_100m >= 7 ? "中等密度" : "低／中密度"); const m = (l5.metrics || []).find((x) => x.label.includes("密度")); if (m) m.value = `${ap.buildings_100m} 幢（${dl}）`; }
     const l7 = report.layers.find((l) => l.id === "medical");
@@ -1249,6 +1387,8 @@ async function initFromUrl() {
     state.myOffice = { lat: Number(p.get("off_lat")), lng: Number(p.get("off_lng")), name_tc: p.get("off_name") };
     try { localStorage.setItem("hkhr_my_office", JSON.stringify(state.myOffice)); } catch {}
     if (!p.get("hub1")) state.hub1 = "OFFICE";
+  } else if (state.myOffice && !p.get("hub1")) {
+    state.hub1 = "OFFICE";
   }
   if (p.get("hub1")) state.hub1 = p.get("hub1").toUpperCase();
   if (p.get("hub2")) { state.hub2 = p.get("hub2").toUpperCase(); state.showCompanion = true; els.hub2Wrap.classList.remove("hidden"); els.hubSelectRow.classList.remove("single-default"); els.toggleCompanionBtn.textContent = "− 單人"; }
@@ -1468,6 +1608,27 @@ els.downloadComparePdfBtn.addEventListener("click", async () => {
     showToast("✅ 已下載對決紙 PDF");
   } catch (err) { showError(`對決 PDF 失敗：${err.message}`); }
   finally { els.downloadComparePdfBtn.disabled = false; els.downloadComparePdfBtn.textContent = old; }
+});
+
+// Feature B: Holding Cost Calculator live bindings
+const saveCostPrefs = () => {
+  state.costPrefs.price = Number(els.hcPrice.value) || 600;
+  state.costPrefs.area = Number(els.hcArea.value) || 450;
+  state.costPrefs.ltv = Number(els.hcLtv.value) || 0.7;
+  state.costPrefs.rate = Number(els.hcRate.value) || 3.5;
+  try { localStorage.setItem("hkhr_cost_prefs", JSON.stringify({ price: state.costPrefs.price, area: state.costPrefs.area, ltv: state.costPrefs.ltv, rate: state.costPrefs.rate })); } catch {}
+  renderHoldingCost();
+};
+[els.hcPrice, els.hcArea, els.hcLtv, els.hcRate].forEach((el) => {
+  if (el) el.addEventListener("input", saveCostPrefs);
+  if (el) el.addEventListener("change", saveCostPrefs);
+});
+if (els.hcMgmt) els.hcMgmt.addEventListener("input", () => { state.costPrefs.mgmtManual = true; renderHoldingCost(); });
+document.querySelectorAll(".hc-pill").forEach((b) => {
+  b.addEventListener("click", () => {
+    els.hcPrice.value = b.dataset.hcPrice;
+    saveCostPrefs();
+  });
 });
 
 initFromUrl();
