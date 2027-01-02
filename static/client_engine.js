@@ -330,12 +330,13 @@ async function ensureAssets() {
   if (assetsPromise) return assetsPromise;
   assetsPromise = (async () => {
     const j = (u) => fetch(u).then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
-    const [lidar, offFac, pWorks, fares, schools] = await Promise.all([
+    const [lidar, offFac, pWorks, fares, schools, estates] = await Promise.all([
       loadRaster(`${FLOOD_CDN}/hk_lidar_flood.png`).catch(() => null),
       j("./data/hk_official_facilities.json"),
       j("./data/hk_planned_works.json"),
       j("./data/mtr_fares.json"),
       j("./data/hk_schools.json"),
+      j("./data/hk_estates.json"),
     ]);
     const fareIdx = {};
     if (Array.isArray(fares?.stations)) fares.stations.forEach((s, i) => { fareIdx[s] = i; });
@@ -346,6 +347,7 @@ async function ensureAssets() {
       fares: fares || {},
       fareIdx,
       schools: schools.items || [],
+      estates: estates.items || [],
     };
   })();
   return assetsPromise;
@@ -379,9 +381,58 @@ function queryNearbySchools(items, lat, lng, mtrCode, isNonMtr = false) {
       b[cat].push({ name_tc: name, type_tc: finTc, district_tc: extra, dist_m: Math.round(dM), walk_min: Math.max(1, Math.round(dM * 1.25 / 75)) });
     }
   }
-  for (const k of ["kg", "pri", "sec"]) b[k] = b[k].sort((a, c) => a.dist_m - c.dist_m).slice(0, 3);
-  b.uni = b.uni.sort((a, c) => (a.transit_min - c.transit_min) || (a.dist_km - c.dist_km)).slice(0, 3);
+  for (const k of ["kg", "pri", "sec"]) b[k] = b[k].sort((a, c) => a.dist_m - c.dist_m).slice(0, 12);
+  b.uni = b.uni.sort((a, c) => (a.transit_min - c.transit_min) || (a.dist_km - c.dist_km)).slice(0, 4);
   return b;
+}
+
+const NON_MTR_FEEDERS = [
+  { lat: 22.4265, lng: 114.2105, radius_m: 950, mtr: "UNI", feeder_min: 7, feeder_note: "經大學站轉 272K 巴士約 7 分", fare_note: null },
+  { lat: 22.2615, lng: 114.1299, radius_m: 950, mtr: "HKU", feeder_min: 12, feeder_note: "經港大站轉小巴約 12 分", fare_note: null },
+  { lat: 22.3089, lng: 113.9185, radius_m: 3000, mtr: "AIR", feeder_min: 5, feeder_note: null, fare_note: "按機鐵正價估算，搭 A/E/S 巴士較平" },
+];
+
+function matchEstateProfile(estates, lat, lng, queryName) {
+  const normEst = (s) => String(s || "").toLowerCase()
+    .replace(/第\s*\d+\s*座/g, "")
+    .replace(/[a-z0-9]+\s*座/g, "")
+    .replace(/第?\s*\d+\s*期/g, "")
+    .replace(/[\s\-·•,，。()（）/／]+/g, "");
+  const qn = normEst(queryName);
+  const nameHits = [], nearHits = [];
+  for (const row of (estates || [])) {
+    if (row.length < 10) continue;
+    const [ename, ela, elo] = row;
+    const d = haversineM(lat, lng, +ela, +elo);
+    if (d <= 650 && qn.length >= 2) {
+      const en = normEst(ename);
+      if (en.length >= 2 && (en.includes(qn) || qn.includes(en))) nameHits.push([d, row]);
+    }
+    if (d <= 160) nearHits.push([d, row]);
+  }
+  const picked = nameHits.length ? nameHits.sort((a, b) => a[0] - b[0])[0] : (nearHits.length ? nearHits.sort((a, b) => a[0] - b[0])[0] : null);
+  if (!picked) return null;
+  const [distM, r] = picked;
+  const [ename, , , ys, ye, blocks, units, typeTc, , srcTag] = r;
+  const ysI = parseInt(ys, 10), yeI = ye != null ? parseInt(ye, 10) : ysI;
+  if (!Number.isFinite(ysI)) return null;
+  const curYr = new Date().getFullYear();
+  const ageMin = Math.max(0, curYr - yeI), ageMax = Math.max(0, curYr - ysI);
+  const yearLabel = ysI === yeI ? `${ysI} 年（約 ${ageMin} 年）` : `${ysI}–${yeI} 年（約 ${ageMin}–${ageMax} 年）`;
+  const parts = [];
+  if (blocks) parts.push(`${Number(blocks)} 座`);
+  if (units) parts.push(`約 ${Number(units).toLocaleString()} 伙`);
+  return {
+    name_tc: String(ename),
+    year_start: ysI, year_end: yeI, age_min: ageMin, age_max: ageMax,
+    year_label_tc: yearLabel,
+    blocks: blocks ? Number(blocks) : null,
+    units: units ? Number(units) : null,
+    scale_label_tc: parts.length ? parts.join(" · ") : "規模待查",
+    type_tc: String(typeTc || ""),
+    source_tag: String(srcTag || "公開資料"),
+    dist_m: Math.round(distM),
+  };
 }
 
 export async function estimateCustomCommute(report, office) {
@@ -391,8 +442,25 @@ export async function estimateCustomCommute(report, office) {
   const homeMtr = tr?.nearest_mtr?.[0];
   if (!homeMtr) return null;
   const isNonMtr = Boolean(tr.is_non_mtr);
-  const offMtr = findNearestMtr(+office.lat, +office.lng)[0];
-  const offWalkMin = Math.min(25, Math.max(2, Math.round(offMtr.straight_m * 1.25 / 75)));
+  const ola = +office.lat, olo = +office.lng;
+  let feeder = null;
+  for (const f of NON_MTR_FEEDERS) {
+    if (haversineM(ola, olo, f.lat, f.lng) <= f.radius_m) { feeder = f; break; }
+  }
+  const offMtr = feeder
+    ? { code: feeder.mtr, name_tc: MTR_STATIONS[feeder.mtr][0], straight_m: Math.round(haversineM(ola, olo, MTR_STATIONS[feeder.mtr][1], MTR_STATIONS[feeder.mtr][2])) }
+    : findNearestMtr(ola, olo)[0];
+  let offWalkMin, feederNote = null, fareNote = null;
+  if (feeder) {
+    offWalkMin = feeder.feeder_min;
+    feederNote = feeder.feeder_note;
+    fareNote = feeder.fare_note;
+  } else if (offMtr.straight_m > 1100) {
+    offWalkMin = Math.max(8, Math.min(28, Math.round(offMtr.straight_m / 260) + 5));
+    feederNote = `距${offMtr.name_tc}站 ${(offMtr.straight_m / 1000).toFixed(1)}km，估算轉乘接駁巴／小巴`;
+  } else {
+    offWalkMin = Math.min(25, Math.max(2, Math.round(offMtr.straight_m * 1.25 / 75)));
+  }
   const est = mtrRouteEst(homeMtr.code, offMtr.code);
   if (!est) return null;
   const homeWalk = isNonMtr ? 0 : (homeMtr.walk_min || 5);
@@ -405,6 +473,8 @@ export async function estimateCustomCommute(report, office) {
     dest: office.name_tc || "我的公司",
     dest_mtr: offMtr.name_tc,
     off_walk_min: offWalkMin,
+    feeder_note: feederNote,
+    fare_note: fareNote || (offMtr.code === "AIR" ? "按機鐵正價估算，搭 A/E/S 巴士較平" : null),
     transfers: est.transfers,
     rail_only: isNonMtr,
     one_way_min: oneWay,
@@ -1341,6 +1411,7 @@ export async function clientEnrichOsm(lat, lng) {
       kindergartens: osm.kindergartens || [],
       clinics_hospitals: osm.clinics_hospitals || [],
       buildings_100m: c.buildings_100m,
+      bus_stops_300m: c.bus_stops_300m,
       community: osm.community || [],
     };
   }
@@ -1425,11 +1496,14 @@ export async function clientBuildReport(lat, lng, name, sub) {
     if (!est) continue;
     const ow = baseWalk + est.minutes, dr = ow * 2, ah = Math.round((dr * 240) / 60);
     const f = lookupMtrFare(assets, mtr.code, code);
-    commuteHubs.push({
+    const itemHub = {
       dest_code: code, dest: label, transfers: est.transfers, rail_only: isNonMtr,
       one_way_min: ow, daily_roundtrip_min: dr, annual_hours: ah, annual_days: +(ah / 24).toFixed(1),
       single_fare_hkd: f, annual_fare_hkd: f != null ? Math.round(f * 480) : null,
-    });
+    };
+    if (code === "AIR") itemHub.fare_note = "按機鐵正價估算，搭巴士較平";
+    else if (code === "UNI") itemHub.feeder_note = "往科學園另加 272K 巴士約 7 分";
+    commuteHubs.push(itemHub);
   }
   const commuteAnnual = commuteHubs.filter((x) => ["CEN", "ADM", "KWT", "TST"].includes(x.dest_code));
   const cenAnn = commuteHubs.find((x) => x.dest_code === "CEN");
@@ -1455,20 +1529,20 @@ export async function clientBuildReport(lat, lng, name, sub) {
     l1Lv = (mtr.walk_min <= 8 && elevProf.terrain_level === "good") ? "good" : (elevProf.terrain_level === "poor" || mtr.walk_min > 15 ? "poor" : "mid");
     l1Bg = (mtr.walk_min <= 8 && elevProf.terrain_level === "good") ? "平路易行" : (elevProf.terrain_level === "poor" ? (is3dpn ? "長命斜／多梯級" : "長命斜留意") : (mtr.walk_min > 15 ? "遠離港鐵" : "一般步程"));
     const gStr = (elevProf.grade_reliable && elevProf.max_grade_pct != null && elevProf.max_grade_pct >= 5) ? ` · 坡度${elevProf.max_grade_pct}%` : "";
+    const cpPart = carparks.available ? ` · 800m 內 ${carparks.count_800m} 停車場（${carparks.ev_count_800m} EV）` : "";
+    l1Headline = `往${mtr.name_tc}站 ${mtr.walk_min} 分（${elevProf.terrain_label_tc}）${cpPart}。`;
     if (is3dpn) {
-      l1Headline = `往${mtr.name_tc}站 ${mtr.walk_min} 分鐘（${mtr.walk_m}m），爬升 ${climb.toFixed(0)}m · 梯 ${stairsN} 段${gStr}。`;
       const bfTxt = bfInfo.available ? `無障礙 ${bfInfo.walk_m}m（+${bfInfo.detour_m}m）` : "未見全段無障礙";
       const hlTxt = elevProf.route_highlights?.length ? `經${elevProf.route_highlights.slice(0, 2).join("→")}；` : "";
-      l1Exp = `${hlTxt}有蓋 ${covPct}% · ${bfTxt}。`;
+      l1Exp = `${hlTxt}詳見上方 3D 步程圖；${bfTxt}${gStr}。`;
     } else {
-      l1Headline = climb != null ? `往${mtr.name_tc}站約 ${mtr.walk_min} 分鐘（${mtr.walk_m}m），爬升 ${climb.toFixed(0)}m${gStr}。` : `往${mtr.name_tc}站約 ${mtr.walk_min} 分鐘（${mtr.walk_m}m）。`;
-      l1Exp = "3D 網未覆蓋，回退至 LiDAR 裸地估算。";
+      l1Exp = `3D 網未覆蓋，回退至 LiDAR 裸地估算${gStr}。`;
     }
     l1Metrics = [
-      { label: "最近港鐵／步程", value: `${mtr.name_tc} ${mtr.walk_min}分（${mtr.walk_m}m）` },
-      { label: is3dpn ? "有蓋／室外爬升" : "室外爬升 (LiDAR*)", value: is3dpn ? `有蓋 ${covPct}% · ${climb.toFixed(0)}m` : (climb != null ? `${climb.toFixed(0)}m` : "未有提供") },
-      { label: is3dpn ? "梯／扶手梯／升降機" : "停車場／EV (800m)", value: is3dpn ? `${stairsN}梯 · ${escN}扶 · ${liftN}機` : (carparks.available ? `${carparks.count_800m} 個 (${carparks.ev_count_800m} EV)` : "未有提供") },
-      { label: "返中環年時間／費*", value: cenAnn && cenAnn.annual_fare_hkd ? `${cenAnn.annual_hours}h (${cenAnn.annual_days}日) / $${cenAnn.annual_fare_hkd.toLocaleString()}` : "未有提供" },
+      { label: "🚇 最近港鐵", value: `${mtr.name_tc} ${mtr.walk_min}分（${mtr.walk_m}m）` },
+      { label: "🚌 巴士／小巴接駁", value: "背景補充中…" },
+      { label: "🅿️ 800m 車位／EV", value: carparks.available ? `${carparks.count_800m} 個（${carparks.ev_count_800m} EV）` : "未有提供" },
+      { label: "⏱️ 返中環年時間／費*", value: cenAnn && cenAnn.annual_fare_hkd ? `${cenAnn.annual_hours}h (${cenAnn.annual_days}日) / $${cenAnn.annual_fare_hkd.toLocaleString()}` : "未有提供" },
     ];
   }
   const layerTraffic = {
@@ -1528,18 +1602,35 @@ export async function clientBuildReport(lat, lng, name, sub) {
   // Layer 4: Environment (progressive pending)
   const l4 = buildEnvLayerJs({ available: false }, flight, true);
 
-  // Layer 5: Building & Community
+  // Layer 5: Building & Community (HA PRH/HOS + Major Private Estates)
   const bdItems = bdOp.available ? bdOp.items : [];
   const hadItems = hadOc.available ? hadOc.items : [];
   const bdTxt = bdItems.length ? `近年入伙新盤 ${bdItems[0].year}年（${bdItems[0].units}伙）` : "150m 內無近年新發入伙紙";
   const hadTxt = hadItems.length ? hadItems[0].ocomm_tc : "未匹配業委會（請查 BMIS）";
-  const l5 = {
+  const estateProfile = matchEstateProfile(assets.estates, lat, lng, name);
+  const l5 = estateProfile ? {
+    id: "building_community", group: "daily", title_tc: "樓宇社區",
+    level: estateProfile.age_max >= 30 ? "mid" : "good",
+    badge_tc: estateProfile.age_max >= 30 ? `樓齡 ${estateProfile.age_max} 年 · 查維修` : `樓齡約 ${estateProfile.age_min} 年`,
+    headline_tc: `${estateProfile.name_tc}（${estateProfile.type_tc}）：${estateProfile.year_label_tc} · ${estateProfile.scale_label_tc}。`,
+    explanation_tc: estateProfile.age_max >= 30
+      ? "樓齡滿 30 年，必查屋宇署強制驗樓（MBIS）進度、大維修基金及近期業委會紀錄。"
+      : "規模與入伙年份參考公開資料；實際保養及維修基金請核實法團紀錄。",
+    basis_tc: `${estateProfile.source_tag}；另輔以屋宇署佔用許可證 (BDMD56) 及民政處業委會名單 (OCOMM_INDEX)；密度由 OSM 補充。`,
+    is_estimate: true, bd_recent_op: bdItems, had_ocomm: hadItems, estate_profile: estateProfile,
+    metrics: [
+      { label: "🏢 屋苑入伙／樓齡", value: estateProfile.year_label_tc },
+      { label: "🏘️ 規模／類型", value: `${estateProfile.scale_label_tc} (${estateProfile.type_tc})` },
+      { label: "📋 業委會 / 新入伙紙", value: hadItems.length ? hadItems[0].ocomm_tc : (bdItems.length ? `近盤 ${bdItems[0].year}年` : "請查 BMIS") },
+      { label: "🏗️ 100m 建築密度*", value: "背景補充中…" },
+    ],
+  } : {
     id: "building_community", group: "daily", title_tc: "樓宇社區",
     level: "mid", badge_tc: (bdItems.length || hadItems.length) ? "有新盤／法團" : "官方查核",
     headline_tc: `${bdTxt} · ${hadTxt}。`,
     explanation_tc: "樓齡近或過 30 年必查強制驗樓與大維修基金。",
     basis_tc: "屋宇署佔用許可證 (BDMD56) 及民政處業委會名單 (OCOMM_INDEX)；密度由 OSM 補充。",
-    is_estimate: true, bd_recent_op: bdItems, had_ocomm: hadItems,
+    is_estimate: true, bd_recent_op: bdItems, had_ocomm: hadItems, estate_profile: null,
     metrics: [
       { label: "近年入伙紙 (150m)", value: bdItems.length ? `${bdItems[0].year}年 (${bdItems[0].dist_m}m)` : "未見新盤" },
       { label: "業委會 (HAD 100m)", value: hadItems.length ? hadItems[0].ocomm_tc : "請查 BMIS" },
@@ -1703,7 +1794,7 @@ export async function clientBuildReport(lat, lng, name, sub) {
   const walkQ = (isNonMtr || elevProf.terrain_level === "poor") ? "會唔會越嚟越吃力？" : "嘅平路優勢會越嚟越值錢。";
 
   return {
-    address: { name_tc: name, sub_tc: sub, lat: +lat.toFixed(6), lng: +lng.toFixed(6) },
+    address: { name_tc: name, sub_tc: sub || poa.secondary?.district_tc || "", lat: +lat.toFixed(6), lng: +lng.toFixed(6) },
     generated_at: genAt,
     osm_pending: true,
     red_flags: red_flags.slice(0, 4),

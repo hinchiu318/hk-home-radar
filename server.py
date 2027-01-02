@@ -323,6 +323,7 @@ class LocalHydroStore:
         self.official_facs: list[list[Any]] = []
         self.planned_works: list[dict[str, Any]] = []
         self.schools: list[list[Any]] = []
+        self.estates: list[list[Any]] = []
         self._load()
 
     def _load(self) -> None:
@@ -362,7 +363,72 @@ class LocalHydroStore:
         self.official_facs = rj(sdata / "hk_official_facilities.json").get("items", [])
         self.planned_works = rj(sdata / "hk_planned_works.json").get("projects", [])
         self.schools = rj(sdata / "hk_schools.json").get("items", [])
-        print(f"[HydroStore] Loaded lidar={self.lidar_rgb.shape if self.lidar_rgb is not None else None}, pluv={list(self.pluv.keys())}, off_facs={len(self.official_facs)}, works={len(self.planned_works)}, schools={len(self.schools)}")
+        self.estates = rj(sdata / "hk_estates.json").get("items", [])
+        print(f"[HydroStore] Loaded lidar={self.lidar_rgb.shape if self.lidar_rgb is not None else None}, pluv={list(self.pluv.keys())}, off_facs={len(self.official_facs)}, works={len(self.planned_works)}, schools={len(self.schools)}, estates={len(self.estates)}")
+
+    def match_estate_profile(self, lat: float, lng: float, query_name: str) -> dict[str, Any] | None:
+        def _norm_est(s: str) -> str:
+            t = str(s or "").lower()
+            t = re.sub(r"第\s*\d+\s*座", "", t)
+            t = re.sub(r"[a-z0-9]+\s*座", "", t)
+            t = re.sub(r"第?\s*\d+\s*期", "", t)
+            t = re.sub(r"[\s\-·•,，。()（）/／]+", "", t)
+            return t
+
+        qn = _norm_est(query_name)
+        name_hits: list[tuple[float, list[Any]]] = []
+        near_hits: list[tuple[float, list[Any]]] = []
+        for row in self.estates:
+            if len(row) < 10:
+                continue
+            ename, ela, elo = str(row[0]), float(row[1]), float(row[2])
+            d = haversine_m(lat, lng, ela, elo)
+            if d <= 650.0 and len(qn) >= 2:
+                en = _norm_est(ename)
+                if len(en) >= 2 and (en in qn or qn in en):
+                    name_hits.append((d, row))
+            if d <= 160.0:
+                near_hits.append((d, row))
+        picked = None
+        if name_hits:
+            name_hits.sort(key=lambda x: x[0])
+            picked = name_hits[0]
+        elif near_hits:
+            near_hits.sort(key=lambda x: x[0])
+            picked = near_hits[0]
+        if not picked:
+            return None
+        dist_m, r = picked
+        ename, _ela, _elo, ys, ye, blocks, units, type_tc, _dist_tc, src_tag = r[:10]
+        try:
+            ys_i = int(ys)
+            ye_i = int(ye) if ye is not None else ys_i
+        except (TypeError, ValueError):
+            return None
+        cur_yr = datetime.now(HKT).year
+        age_min = max(0, cur_yr - ye_i)
+        age_max = max(0, cur_yr - ys_i)
+        year_label = f"{ys_i} 年（約 {age_min} 年）" if ys_i == ye_i else f"{ys_i}–{ye_i} 年（約 {age_min}–{age_max} 年）"
+        parts = []
+        if blocks:
+            parts.append(f"{int(blocks)} 座")
+        if units:
+            parts.append(f"約 {int(units):,} 伙")
+        scale_label = " · ".join(parts) if parts else "規模待查"
+        return {
+            "name_tc": str(ename),
+            "year_start": ys_i,
+            "year_end": ye_i,
+            "age_min": age_min,
+            "age_max": age_max,
+            "year_label_tc": year_label,
+            "blocks": int(blocks) if blocks else None,
+            "units": int(units) if units else None,
+            "scale_label_tc": scale_label,
+            "type_tc": str(type_tc or ""),
+            "source_tag": str(src_tag or "公開資料"),
+            "dist_m": round(dist_m),
+        }
 
     def query_nearby_schools(self, lat: float, lng: float, mtr_code: str, is_non_mtr: bool = False) -> dict[str, list[dict[str, Any]]]:
         buckets: dict[str, list[dict[str, Any]]] = {"kg": [], "pri": [], "sec": [], "uni": []}
@@ -389,9 +455,9 @@ class LocalHydroStore:
                 })
         for k in ("kg", "pri", "sec"):
             buckets[k].sort(key=lambda x: x["dist_m"])
-            buckets[k] = buckets[k][:3]
+            buckets[k] = buckets[k][:12]
         buckets["uni"].sort(key=lambda x: (x["transit_min"], x["dist_km"]))
-        buckets["uni"] = buckets["uni"][:3]
+        buckets["uni"] = buckets["uni"][:4]
         return buckets
 
     def query_official_facilities(self, lat: float, lng: float, radius_m: float = 1500.0) -> dict[str, Any]:
@@ -467,6 +533,7 @@ class LocalHydroStore:
                     "dist_m": round(d),
                     "note_tc": w.get("note_tc", ""),
                     "url": w.get("url", ""),
+                    "direct_url": bool(w.get("direct_url", True)),
                     "lat": float(w["lat"]),
                     "lng": float(w["lng"]),
                 })
@@ -1959,7 +2026,7 @@ def _compute_commute_hubs(transit: LocalTransitIndex, mtr: dict[str, Any], is_no
         ann_days = round(ann_hrs / 24, 1)
         fare = transit.get_mtr_fare(mtr["code"], dest_code)
         ann_fare = round(fare * 480) if fare is not None else None
-        hubs.append({
+        item_hub = {
             "dest_code": dest_code,
             "dest": dest_label,
             "transfers": est["transfers"],
@@ -1970,7 +2037,12 @@ def _compute_commute_hubs(transit: LocalTransitIndex, mtr: dict[str, Any], is_no
             "annual_days": ann_days,
             "single_fare_hkd": fare,
             "annual_fare_hkd": ann_fare,
-        })
+        }
+        if dest_code == "AIR":
+            item_hub["fare_note"] = "按機鐵正價估算，搭巴士較平"
+        elif dest_code == "UNI":
+            item_hub["feeder_note"] = "往科學園另加 272K 巴士約 7 分"
+        hubs.append(item_hub)
     return hubs
 
 
@@ -2086,7 +2158,7 @@ def build_osm_patch(hydro: LocalHydroStore, lat: float, lng: float) -> dict[str,
 def build_report(
     hydro: LocalHydroStore, transit: LocalTransitIndex, lat: float, lng: float, name: str, sub: str, with_osm: bool = False
 ) -> dict[str, Any]:
-    cache_key = f"v7|{int(with_osm)}|{lat:.4f},{lng:.4f}|{name}"
+    cache_key = f"v8|{int(with_osm)}|{lat:.4f},{lng:.4f}|{name}"
     now_mono = time.monotonic()
     with _report_lock:
         if cache_key in _report_cache and (now_mono - _report_cache[cache_key][0]) < 180.0:
@@ -2218,19 +2290,19 @@ def build_report(
             l1_level, l1_badge = "mid", "一般步程"
 
         g_str = f" · 坡度{elev_prof['max_grade_pct']}%" if (elev_prof.get("grade_reliable") and elev_prof.get("max_grade_pct") is not None and elev_prof["max_grade_pct"] >= 5.0) else ""
+        cp_part = f" · 800m 內 {carparks['count_800m']} 停車場（{carparks['ev_count_800m']} EV）" if carparks.get("available") else ""
+        l1_headline = f"往{mtr['name_tc']}站 {walk_min} 分（{elev_prof['terrain_label_tc']}）{cp_part}。"
         if is_3dpn:
-            l1_headline = f"往{mtr['name_tc']}站 {walk_min} 分鐘（{mtr['walk_m']}m），爬升 {climb_m:.0f}m · 梯 {stairs_n} 段{g_str}。"
             bf_txt = f"無障礙 {bf_info['walk_m']}m（+{bf_info['detour_m']}m）" if bf_info.get("available") else "未見全段無障礙"
             hl_txt = f"經{'→'.join(elev_prof['route_highlights'][:2])}；" if elev_prof.get("route_highlights") else ""
-            l1_exp = f"{hl_txt}有蓋 {cov_pct}% · {bf_txt}。"
+            l1_exp = f"{hl_txt}詳見上方 3D 步程圖；{bf_txt}{g_str}。"
         else:
-            l1_headline = f"往{mtr['name_tc']}站約 {walk_min} 分鐘（{mtr['walk_m']}m），爬升 {climb_m:.0f}m{g_str}。" if climb_m is not None else f"往{mtr['name_tc']}站約 {walk_min} 分鐘（{mtr['walk_m']}m）。"
-            l1_exp = "3D 網未覆蓋，回退至 LiDAR 裸地估算。"
+            l1_exp = f"3D 網未覆蓋，回退至 LiDAR 裸地估算{g_str}。"
         l1_metrics = [
-            {"label": "最近港鐵／步程", "value": f"{mtr['name_tc']} {walk_min}分（{mtr['walk_m']}m）"},
-            {"label": "有蓋／室外爬升" if is_3dpn else "室外爬升 (LiDAR*)", "value": f"有蓋 {cov_pct}% · {climb_m:.0f}m" if is_3dpn else (f"{climb_m:.0f}m" if climb_m is not None else "未有提供")},
-            {"label": "梯／扶手梯／升降機" if is_3dpn else "巴士／小巴", "value": f"{stairs_n}梯 · {esc_n}扶 · {lift_n}機" if is_3dpn else f"{bus_gmb['bus_total']} / {bus_gmb['gmb_total']} 條"},
-            {"label": "返中環年時間／費*", "value": f"{cen_ann['annual_hours']}h ({cen_ann['annual_days']}日) / ${cen_ann['annual_fare_hkd']:,}" if cen_ann and cen_ann["annual_fare_hkd"] else "未有提供"},
+            {"label": "🚇 最近港鐵", "value": f"{mtr['name_tc']} {walk_min}分（{mtr['walk_m']}m）"},
+            {"label": "🚌 巴士／小巴接駁", "value": f"{bus_gmb['bus_total']} 巴士 / {bus_gmb['gmb_total']} 小巴 (350m)"},
+            {"label": "🅿️ 800m 車位／EV", "value": f"{carparks['count_800m']} 個（{carparks['ev_count_800m']} EV）" if carparks["available"] else "未有提供"},
+            {"label": "⏱️ 返中環年時間／費*", "value": f"{cen_ann['annual_hours']}h ({cen_ann['annual_days']}日) / ${cen_ann['annual_fare_hkd']:,}" if cen_ann and cen_ann["annual_fare_hkd"] else "未有提供"},
         ]
 
     cp_nearest = carparks["items"][0] if carparks.get("items") else None
@@ -2341,37 +2413,71 @@ def build_report(
     l4_headline = layer_env["headline_tc"]
 
     # ============================================================
-    # LAYER 5: 樓宇同社區層
+    # LAYER 5: 樓宇同社區層（HA 公屋居屋 + 主要私樓樓齡／規模）
     # ============================================================
     bd_items = bd_op.get("items", []) if bd_op.get("available") else []
     had_items = had_oc.get("items", []) if had_oc.get("available") else []
     bd_txt = f"近年入伙新盤 {bd_items[0]['year']}年（{bd_items[0]['units']}伙）" if bd_items else "150m 內無近年新發入伙紙"
     had_txt = had_items[0]["ocomm_tc"] if had_items else "未匹配業委會（請查 BMIS）"
+    estate_profile = hydro.match_estate_profile(lat, lng, name)
 
     if with_osm and osm.get("available"):
         dens_v = osm["counts"]["buildings_100m"]
         dens_lbl = "高密度市區" if dens_v >= 14 else ("中等密度" if dens_v >= 7 else "低／中密度")
-        l5_level, l5_badge = ("mid" if dens_v >= 14 else "good"), dens_lbl
-        l5_headline = f"100m 約 {dens_v} 幢（{dens_lbl}）· {bd_txt}。"
-        l5_exp = f"{had_txt}；舊樓強制驗樓／大維修請查百樓圖網。"
         dens_metric = f"{dens_v} 幢（{dens_lbl}）"
     else:
-        l5_level, l5_badge = "mid", ("有新盤／法團" if (bd_items or had_items) else "官方查核")
-        l5_headline = f"{bd_txt} · {had_txt}。"
-        l5_exp = "樓齡近或過 30 年必查強制驗樓與大維修基金。"
+        dens_v = None
+        dens_lbl = ""
         dens_metric = "背景補充中…" if not with_osm else "未有提供"
 
-    layer_community = {
-        "id": "building_community", "group": "daily", "title_tc": "樓宇社區",
-        "level": l5_level, "badge_tc": l5_badge, "headline_tc": l5_headline, "explanation_tc": l5_exp,
-        "basis_tc": "屋宇署佔用許可證 (BDMD56) 及民政處業委會名單 (OCOMM_INDEX)；密度由 OSM 補充。",
-        "is_estimate": True, "bd_recent_op": bd_items, "had_ocomm": had_items,
-        "metrics": [
+    if estate_profile:
+        ep = estate_profile
+        l5_level = "mid" if ep["age_max"] >= 30 else "good"
+        l5_badge = f"樓齡 {ep['age_max']} 年 · 查維修" if ep["age_max"] >= 30 else f"樓齡約 {ep['age_min']} 年"
+        l5_headline = f"{ep['name_tc']}（{ep['type_tc']}）：{ep['year_label_tc']} · {ep['scale_label_tc']}。"
+        l5_exp = (
+            "樓齡滿 30 年，必查屋宇署強制驗樓（MBIS）進度、大維修基金及近期業委會紀錄。"
+            if ep["age_max"] >= 30
+            else "規模與入伙年份參考公開資料；實際保養及維修基金請核實法團紀錄。"
+        )
+        m3_val = had_items[0]["ocomm_tc"] if had_items else (f"近盤 {bd_items[0]['year']}年" if bd_items else "請查 BMIS")
+        l5_metrics = [
+            {"label": "🏢 屋苑入伙／樓齡", "value": ep["year_label_tc"]},
+            {"label": "🏘️ 規模／類型", "value": f"{ep['scale_label_tc']} ({ep['type_tc']})"},
+            {"label": "📋 業委會 / 新入伙紙", "value": m3_val},
+            {"label": "🏗️ 100m 建築密度*", "value": dens_metric},
+        ]
+        l5_basis = f"{ep['source_tag']}；另輔以屋宇署佔用許可證 (BDMD56) 及民政處業委會名單 (OCOMM_INDEX)；密度由 OSM 補充。"
+    elif with_osm and osm.get("available"):
+        l5_level, l5_badge = ("mid" if (dens_v or 0) >= 14 else "good"), dens_lbl
+        l5_headline = f"100m 約 {dens_v} 幢（{dens_lbl}）· {bd_txt}。"
+        l5_exp = f"{had_txt}；舊樓強制驗樓／大維修請查百樓圖網。"
+        l5_metrics = [
             {"label": "近年入伙紙 (150m)", "value": f"{bd_items[0]['year']}年 ({bd_items[0]['dist_m']}m)" if bd_items else "未見新盤"},
             {"label": "業委會 (HAD 100m)", "value": had_items[0]["ocomm_tc"] if had_items else "請查 BMIS"},
             {"label": "100m 建築密度*", "value": dens_metric},
             {"label": "官方查冊", "value": "百樓圖網／BMIS"},
-        ],
+        ]
+        l5_basis = "屋宇署佔用許可證 (BDMD56) 及民政處業委會名單 (OCOMM_INDEX)；密度由 OSM 補充。"
+    else:
+        l5_level, l5_badge = "mid", ("有新盤／法團" if (bd_items or had_items) else "官方查核")
+        l5_headline = f"{bd_txt} · {had_txt}。"
+        l5_exp = "樓齡近或過 30 年必查強制驗樓與大維修基金。"
+        l5_metrics = [
+            {"label": "近年入伙紙 (150m)", "value": f"{bd_items[0]['year']}年 ({bd_items[0]['dist_m']}m)" if bd_items else "未見新盤"},
+            {"label": "業委會 (HAD 100m)", "value": had_items[0]["ocomm_tc"] if had_items else "請查 BMIS"},
+            {"label": "100m 建築密度*", "value": dens_metric},
+            {"label": "官方查冊", "value": "百樓圖網／BMIS"},
+        ]
+        l5_basis = "屋宇署佔用許可證 (BDMD56) 及民政處業委會名單 (OCOMM_INDEX)；密度由 OSM 補充。"
+
+    layer_community = {
+        "id": "building_community", "group": "daily", "title_tc": "樓宇社區",
+        "level": l5_level, "badge_tc": l5_badge, "headline_tc": l5_headline, "explanation_tc": l5_exp,
+        "basis_tc": l5_basis,
+        "is_estimate": True, "bd_recent_op": bd_items, "had_ocomm": had_items,
+        "estate_profile": estate_profile,
+        "metrics": l5_metrics,
     }
 
     # ============================================================
@@ -2601,7 +2707,7 @@ def build_report(
     ]
 
     report = {
-        "address": {"name_tc": name, "sub_tc": sub, "lat": round(lat, 6), "lng": round(lng, 6)},
+        "address": {"name_tc": name, "sub_tc": sub or ((poa.get("secondary") or {}).get("district_tc") or ""), "lat": round(lat, 6), "lng": round(lng, 6)},
         "generated_at": datetime.now(HKT).strftime("%Y-%m-%d %H:%M"),
         "osm_pending": (not with_osm),
         "red_flags": red_flags[:4],
@@ -2678,7 +2784,7 @@ class RadarHandler(BaseHTTPRequestHandler):
         path, qs = parsed.path, parse_qs(parsed.query)
         try:
             if path == "/api/health":
-                self._send_json({"ok": True, "service": "hk-home-radar", "version": 7})
+                self._send_json({"ok": True, "service": "hk-home-radar", "version": 8})
                 return
             if path == "/api/search":
                 q = (qs.get("q") or [""])[0]
