@@ -416,9 +416,9 @@ export async function downloadComparePdf(slotA, slotB, opts = {}) {
   ctx.textAlign = "left";
   y += 108;
 
-  // Comparison Table (all 12 rows matching screen, compact rowH=46)
+  // Comparison Table (all 13 rows matching screen, compact rowH=43)
   const rows = opts.rows || [];
-  const colLblW = 280, colValW = (cw - colLblW) / 2, rowH = 46;
+  const colLblW = 280, colValW = (cw - colLblW) / 2, rowH = 43;
   drawBox(ctx, padX, y, cw, 44, "#0f4c81", "#0f4c81", 8);
   ctx.fillStyle = "#ffffff"; ctx.font = `800 14px ${font}`;
   ctx.fillText("比較項目", padX + 16, y + 13);

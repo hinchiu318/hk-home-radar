@@ -264,6 +264,38 @@
         </div>
       </section>
 
+      <!-- Feature B: Monthly Holding Cost Estimator (Mortgage + Stress Test + Mgmt/Rates + Commute) -->
+      <section class="card holding-cost-card" id="holdingCostCard" aria-label="每月持有成本試算">
+        <div class="card-head-row">
+          <div>
+            <h3>💰 每月持有成本試算（月供 ＋ 管理費／差餉 ＋ 通勤）</h3>
+            <p class="card-sub">自填預算樓價同面積，即時睇清加息壓力與舊樓大維修概念</p>
+          </div>
+          <div class="hc-quick-row" role="group" aria-label="快速樓價">
+            <button type="button" class="hc-pill" data-hc-price="400">400萬</button>
+            <button type="button" class="hc-pill" data-hc-price="600">600萬</button>
+            <button type="button" class="hc-pill" data-hc-price="800">800萬</button>
+            <button type="button" class="hc-pill" data-hc-price="1200">1,200萬</button>
+          </div>
+        </div>
+        <div class="hc-inputs-grid">
+          <label class="hc-field"><span>樓價（萬）</span><input id="hcPrice" type="number" min="100" max="10000" step="10" value="600" /></label>
+          <label class="hc-field"><span>實用面積（呎）</span><input id="hcArea" type="number" min="100" max="5000" step="10" value="450" /></label>
+          <label class="hc-field"><span>按揭成數</span>
+            <select id="hcLtv">
+              <option value="0.7" selected>70%</option>
+              <option value="0.8">80%</option>
+              <option value="0.9">90%</option>
+            </select>
+          </label>
+          <label class="hc-field"><span>按息（%）</span><input id="hcRate" type="number" min="0.5" max="12" step="0.1" value="3.5" /></label>
+          <label class="hc-field"><span>管理費（$/呎*）</span><input id="hcMgmt" type="number" min="0" max="20" step="0.1" value="3.8" /></label>
+        </div>
+        <div id="hcResultsGrid" class="hc-results-grid"></div>
+        <div id="hcRepairNote" class="hc-repair-note hidden"></div>
+        <div class="hc-disclaimer">* 試算僅作財務預算參考，管理費／差餉地租按一般市況粗算，並非物業估價、銀行按揭批核或法團報價承諾。</div>
+      </section>
+
       <!-- PART A: 1–5 -->
       <div class="section-divider">
         <span class="sec-kicker">1–5</span>

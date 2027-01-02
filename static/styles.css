@@ -726,9 +726,81 @@ html, body {
 }
 
 /* Responsive */
+/* v9: Monthly Holding Cost Estimator + Noise Meter + Unit Orientation */
+.holding-cost-card { margin-bottom: 18px; border-color: #cbd5e1; background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%); }
+.hc-quick-row { display: flex; flex-wrap: wrap; gap: 5px; }
+.hc-pill {
+  font-family: inherit; font-size: 11.5px; font-weight: 700; padding: 4px 10px;
+  border-radius: 999px; border: 1px solid #cbd5e1; background: #fff; color: var(--ink-muted); cursor: pointer;
+}
+.hc-pill:hover { background: #e0f2fe; border-color: #38bdf8; color: #0c4a6e; }
+.hc-pill.active { background: #0f4c81; border-color: #0f4c81; color: #fff; }
+.hc-inputs-grid {
+  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 9px; margin-bottom: 12px;
+}
+.hc-field { display: flex; flex-direction: column; gap: 3px; font-size: 11px; font-weight: 700; color: var(--ink-muted); min-width: 0; }
+.hc-field input, .hc-field select {
+  font-family: inherit; font-size: 13.5px; font-weight: 700; color: var(--ink);
+  border: 1.5px solid #cbd5e1; border-radius: 9px; padding: 7px 9px; background: #fff;
+  width: 100%; min-width: 0; max-width: 100%;
+}
+.hc-field input:focus, .hc-field select:focus { outline: none; border-color: #0284c7; box-shadow: 0 0 0 2px rgba(2,132,199,0.16); }
+.hc-results-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px; margin-bottom: 8px; }
+.hc-tile {
+  background: #fff; border: 1px solid var(--border); border-radius: 11px; padding: 10px 12px; min-width: 0;
+}
+.hc-tile span { display: block; font-size: 11px; font-weight: 700; color: var(--ink-soft); }
+.hc-tile strong { display: block; font-size: 17px; font-weight: 800; color: var(--ink); margin: 2px 0; font-variant-numeric: tabular-nums; }
+.hc-tile small { display: block; font-size: 10.5px; color: var(--ink-muted); line-height: 1.35; }
+.hc-tile.total {
+  background: linear-gradient(135deg, #0f172a, #1e3a5f); border-color: #1e3a5f; color: #fff;
+}
+.hc-tile.total span { color: #cbd5e1; }
+.hc-tile.total strong { color: #fde68a; font-size: 19px; }
+.hc-tile.total small { color: #e2e8f0; }
+.hc-repair-note {
+  margin-bottom: 6px; padding: 8px 11px; border-radius: 9px;
+  background: #fffbeb; border: 1px solid #fcd34d; color: #78350f; font-size: 12px; line-height: 1.45;
+}
+.hc-repair-note.soft { background: #f1f5f9; border-color: #cbd5e1; color: #334155; }
+.hc-disclaimer { font-size: 11px; color: var(--ink-soft); }
+
+/* Noise Severity Meter & Interactive Unit Orientation inside Layer 4 */
+.noise-meter {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; margin-top: 2px;
+}
+.nm-step {
+  text-align: center; font-size: 11px; font-weight: 700; padding: 4px 6px;
+  border-radius: 8px; background: #f1f5f9; color: #94a3b8; border: 1px solid #e2e8f0;
+}
+.nm-step.active.low { background: var(--good-bg); color: var(--good-ink); border-color: var(--good-bd); }
+.nm-step.active.mid { background: var(--mid-bg); color: var(--mid-ink); border-color: var(--mid-bd); }
+.nm-step.active.high { background: var(--high-bg); color: var(--high-ink); border-color: var(--high-bd); }
+
+.facing-box {
+  background: #f8fafc; border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px;
+}
+.facing-lbl { font-size: 11.5px; font-weight: 700; color: var(--ink); margin-bottom: 5px; }
+.facing-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
+.facing-tab {
+  font-family: inherit; font-size: 11px; font-weight: 700; padding: 3px 8px;
+  border-radius: 999px; border: 1px solid #cbd5e1; background: #fff; color: #475569; cursor: pointer;
+}
+.facing-tab.active { background: #0f4c81; border-color: #0f4c81; color: #fff; }
+.facing-note { font-size: 11.5px; color: var(--ink-muted); line-height: 1.4; }
+.facing-note.warn { color: #92400e; font-weight: 600; }
+.facing-note.good { color: #065f46; font-weight: 600; }
+
 @media (max-width: 920px) {
   .feature-mini-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .exec-grid, .summary-terrain-grid, .layers-grid, .cmp-slot-grid, .cmp-details-grid { grid-template-columns: 1fr; }
+  .hc-inputs-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .hc-results-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .hc-inputs-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .hc-results-grid { grid-template-columns: 1fr; }
+  .hc-inputs-grid .hc-field:last-child { grid-column: 1 / -1; }
 }
 @media (max-width: 640px) {
   .container { padding: 0 12px; }
